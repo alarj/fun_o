@@ -39,13 +39,13 @@ function renderAdminGpxTrackSelect(preferredId = null) {
   ].join("");
   if (adminGpxTracks.some((item) => Number(item.gpx_track_id) === selectedId)) select.value = String(selectedId);
   else if (adminGpxTracks.length) select.value = String(adminGpxTracks[0].gpx_track_id);
-  renderSelectedAdminGpxTrack();
 }
 
 async function loadAdminGpxTracks(preferredId = null) {
   const result = await get(`/api/admin/competitions/gpx-tracks?competition_id=${compId()}`);
   adminGpxTracks = Array.isArray(result?.items) ? result.items : [];
   renderAdminGpxTrackSelect(preferredId);
+  await renderSelectedAdminGpxTrack();
 }
 
 async function renderSelectedAdminGpxTrack() {

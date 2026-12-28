@@ -1,5 +1,5 @@
 -- 06_gpx_tracks.sql
--- Run as FUNO_APP after db/oracle/schema/17_competition_gpx_tracks.sql.
+-- Run as FUNO_APP once competition_gpx_tracks exists (created by db/oracle/schema/04_app_schema_ddl.sql on fresh installs).
 
 create or replace package pkg_gpx_tracks as
   procedure list_admin_json(

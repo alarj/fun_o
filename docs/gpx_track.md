@@ -442,12 +442,13 @@ Praeguse disaini osa ei ole:
 - Rakendus ei paigalda ise Oracle'i skeemi, pakette ega ORDS handlereid. SQL-failid valmistatakse ette ning paigaldatakse eraldi SQL Developeri kaudu.
 - Uusi tõlkeid ei lisata migratsiooni- ega seed-faili. Vajalikud `INSERT` laused antakse paigaldajale eraldi.
 
-Olemasoleva keskkonna käsitsi paigaldusjärjekord on:
+Värskes keskkonnas loob tabeli `competition_gpx_tracks`, selle sequence'i ja indeksid `db/oracle/schema/04_app_schema_ddl.sql` kasutajana `FUNO_APP`. Olemasolevas keskkonnas, kus GPX-tabel on juba loodud, alusta paketist.
 
-1. `db/oracle/schema/17_competition_gpx_tracks.sql` kasutajana `FUNO_APP`;
-2. `db/oracle/api/06_gpx_tracks.sql` kasutajana `FUNO_APP`;
-3. `db/oracle/security/18_grant_gpx_tracks.sql` kasutajana `FUNO_APP`;
-4. uuendatud `db/oracle/ords/07_ords_handlers.sql` kasutajana `FUNO_API`.
+Kui GPX-tabel on olemas, on GPX-i käsitsi paigaldusjärjekord järgmine:
+
+1. `db/oracle/api/06_gpx_tracks.sql` kasutajana `FUNO_APP`;
+2. `db/oracle/security/18_grant_gpx_tracks.sql` kasutajana `FUNO_APP`;
+3. uuendatud `db/oracle/ords/07_ords_handlers.sql` kasutajana `FUNO_API`.
 
 ## 17. Hiljem täpsustatavad detailid
 
