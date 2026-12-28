@@ -230,18 +230,38 @@ async function loadCompetitorGpxTracks() {
       list.innerHTML = "";
       return;
     }
-    list.innerHTML = items.map((item) => {
+    const tracks = items.map((item) => {
       const km = item.route_length_m == null ? null : formatCompetitionRouteDistanceKm(item.route_length_m);
-      const name = (item.display_name || "") + (km == null ? "" : ` (${km} km)`);
-      const path = `/api/competitor/gpx-tracks/${Number(item.gpx_track_id)}/download`;
-      const download = globalThis.funoApp?.isNativePlatform()
-        ? `<button class="competitorGpxDownload" type="button" data-gpx-path="${esc(path)}" data-gpx-name="${esc(item.display_name || "")}">${esc(tr("competitor.gpx.download_btn"))}</button>`
-        : `<a class="competitorGpxDownload" href="${esc(path)}">${esc(tr("competitor.gpx.download_btn"))}</a>`;
-      return `<div class="competitorGpxItem">
-      <span class="competitorGpxItemName">${esc(name)}</span>
-      ${download}
-    </div>`;
-    }).join("");
+      const name = item.display_name || "";
+      return {
+        name,
+        label: name + (km == null ? "" : ` (${km} km)`),
+        path: `/api/competitor/gpx-tracks/${Number(item.gpx_track_id)}/download`,
+      };
+    });
+    const choice = tracks.length === 1
+      ? `<span class="competitorRouteSummary">${esc(tracks[0].label)}</span>`
+      : `<select class="competitorGpxSelect competitorRouteSummary" aria-labelledby="competitionGpxHeading">${tracks.map((track, index) =>
+        `<option value="${index}">${esc(track.label)}</option>`).join("")}</select>`;
+    const native = globalThis.funoApp?.isNativePlatform();
+    const downloadLabel = esc(tr("competitor.gpx.download_btn"));
+    const download = native
+      ? `<button class="competitorGpxDownload" type="button">${downloadLabel}</button>`
+      : `<a class="competitorGpxDownload actionButton">${downloadLabel}</a>`;
+    list.innerHTML = `<div class="competitorGpxItem">${choice}${download}</div>`;
+    const control = list.querySelector(".competitorGpxDownload");
+    const select = list.querySelector(".competitorGpxSelect");
+    const updateDownload = () => {
+      const track = tracks[Number(select?.value ?? 0)];
+      if (native) {
+        control.dataset.gpxPath = track.path;
+        control.dataset.gpxName = track.name;
+      } else {
+        control.href = track.path;
+      }
+    };
+    select?.addEventListener("change", updateDownload);
+    updateDownload();
     card.style.display = "block";
   } catch {
     card.style.display = "none";
