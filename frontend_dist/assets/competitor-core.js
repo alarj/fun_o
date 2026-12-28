@@ -486,6 +486,9 @@ async function apiRequest(url, init, options = {}) {
         sessionEnded: false,
       };
     }
+    if (r.ok && options.responseBlob) {
+      return { ok: true, status: r.status, data: await r.blob() };
+    }
     const data = await r.json().catch(() => ({}));
     const retryAfterSeconds = parseRetryAfterSeconds(r.headers.get("Retry-After"));
     const userMessage = enrichErrorMessage(r.status, data, retryAfterSeconds);
