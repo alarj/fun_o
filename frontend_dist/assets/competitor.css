@@ -20,11 +20,11 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-family: "Segoe 
 h1 { margin: 0 0 12px 0; font-size: 30px; }
 h2 { margin: 0 0 12px 0; font-size: 28px; }
 label { display: block; margin: 8px 0 6px; font-weight: 700; font-size: 16px; }
-input, select, textarea, button {
+input, select, textarea, button, .actionButton {
   width: 100%; border-radius: 10px; border: 1px solid #c9d4c8; padding: 12px; font-size: 22px;
 }
 textarea { min-height: 110px; }
-button { background: var(--accent); color: #fff; border: 0; font-weight: 700; cursor: pointer; }
+button, .actionButton { background: var(--accent); color: #fff; border: 0; font-family: inherit; font-weight: 700; cursor: pointer; }
 button.secondary { background: #6f9498; }
 button:disabled { opacity: 0.5; }
 .hidden { display: none !important; }
@@ -818,21 +818,19 @@ button:disabled { opacity: 0.5; }
 .ansPicked { font-weight: 700; }
 .okI { color:#198754; font-weight:800; margin-right:6px; }
 .noI { color:#d93025; font-weight:800; margin-right:6px; }
-.competitorGpxCard h2 { margin: 0 0 10px; font-size: 22px; }
-.competitorGpxList { display: grid; gap: 8px; }
-.competitorGpxItem { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border: 1px solid #dfe8df; border-radius: 8px; }
-.competitorGpxItemName { min-width: 0; overflow-wrap: anywhere; }
+.competitorGpxItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.competitorGpxSelect { min-width: 0; min-height: 44px; }
 .competitorGpxDownload {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 44px;
-  flex: 0 0 auto;
-  padding: 6px 14px;
-  border-radius: 10px;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
+  width: auto;
   text-decoration: none;
   white-space: nowrap;
 }
