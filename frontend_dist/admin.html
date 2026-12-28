@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="stylesheet" href="./assets/app.css" />
+  <link rel="stylesheet" href="./assets/app.css?v=20261228-gpx6" />
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/quill@1.3.7/dist/quill.snow.css"
@@ -308,10 +308,29 @@
     <div id="cpOverviewMap"></div>
     <div class="cp-overview-route-panel">
       <div id="cpOverviewRouteMsg"></div>
+      <div id="gpxEditPanel" class="gpx-edit-panel hidden">
+        <div class="gpx-edit-fields">
+          <label for="gpxEditName" class="visually-hidden" data-i18n="admin.gpx.edit_name_label">admin.gpx.edit_name_label</label>
+          <input id="gpxEditName" maxlength="300" />
+          <label for="gpxEditSaveMode" class="visually-hidden" data-i18n="admin.gpx.edit_save_mode_label">admin.gpx.edit_save_mode_label</label>
+          <select id="gpxEditSaveMode">
+            <option value="UPDATE" data-i18n="admin.gpx.edit_save_mode.update">admin.gpx.edit_save_mode.update</option>
+            <option value="NEW" data-i18n="admin.gpx.edit_save_mode.new">admin.gpx.edit_save_mode.new</option>
+          </select>
+        </div>
+        <div class="gpx-edit-actions">
+          <button id="gpxEditDirectBtn" class="secondary" type="button" data-i18n="admin.gpx.edit_direct_btn">admin.gpx.edit_direct_btn</button>
+          <button id="gpxEditClearBtn" class="secondary" type="button" data-i18n="admin.gpx.edit_clear_btn">admin.gpx.edit_clear_btn</button>
+          <button id="gpxEditSaveBtn" type="button" data-i18n="admin.gpx.edit_save_btn">admin.gpx.edit_save_btn</button>
+          <button id="gpxEditCancelBtn" class="secondary" type="button" data-i18n="admin.gpx.edit_cancel_btn">admin.gpx.edit_cancel_btn</button>
+        </div>
+      </div>
     </div>
     <div class="cp-overview-footer">
       <div class="cp-overview-footer-left">
         <button id="cpOverviewLabelsToggleBtn" class="secondary" type="button" data-i18n="admin.cp_overview.open_labels_btn">admin.cp_overview.open_labels_btn</button>
+        <button id="cpOverviewCheckpointsToggleBtn" class="secondary" type="button" data-i18n="admin.gpx.hide_checkpoints_btn">admin.gpx.hide_checkpoints_btn</button>
+        <button id="cpOverviewGpxBtn" class="secondary" type="button" data-i18n="admin.gpx.manage_btn">admin.gpx.manage_btn</button>
         <div class="cp-overview-layer-wrap">
           <label for="cpOverviewMapLayerSelect" class="visually-hidden" data-i18n="admin.cp_overview.map_layer_select_hidden_label">admin.cp_overview.map_layer_select_hidden_label</label>
           <select id="cpOverviewMapLayerSelect" class="cp-overview-layer-select"></select>
@@ -338,6 +357,45 @@
           <button id="cpOverviewMapCloseBtn" class="secondary" type="button" data-i18n="admin.common.close_btn">admin.common.close_btn</button>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="gpxManagerDialog" class="gpx-manager-dialog">
+    <h3 data-i18n="admin.gpx.manager_heading">admin.gpx.manager_heading</h3>
+    <div id="gpxManagerMsg"></div>
+    <div class="row">
+      <label for="gpxTrackSelect" data-i18n="admin.gpx.track_select_label">admin.gpx.track_select_label</label>
+      <select id="gpxTrackSelect"></select>
+    </div>
+    <div class="gpx-manager-actions">
+      <button id="gpxCreateBtn" type="button" data-i18n="admin.gpx.create_btn">admin.gpx.create_btn</button>
+      <button id="gpxDownloadBtn" class="secondary" type="button" data-i18n="admin.gpx.download_btn">admin.gpx.download_btn</button>
+      <button id="gpxEditGeometryBtn" class="secondary" type="button" data-i18n="admin.gpx.edit_geometry_btn">admin.gpx.edit_geometry_btn</button>
+      <button id="gpxDeleteBtn" class="danger" type="button" data-i18n="admin.gpx.delete_btn">admin.gpx.delete_btn</button>
+    </div>
+    <label class="gpx-download-toggle">
+      <input id="gpxParticipantDownload" type="checkbox" />
+      <span data-i18n="admin.gpx.participant_download_label">admin.gpx.participant_download_label</span>
+    </label>
+    <div class="dialog-actions">
+      <div></div>
+      <button id="gpxManagerCloseBtn" class="secondary" type="button" data-i18n="admin.common.close_btn">admin.common.close_btn</button>
+    </div>
+  </dialog>
+
+  <dialog id="gpxSequenceDialog" class="gpx-sequence-dialog">
+    <h3 data-i18n="admin.gpx.sequence_heading">admin.gpx.sequence_heading</h3>
+    <div id="gpxSequenceMsg"></div>
+    <div class="row">
+      <label for="gpxDisplayName" data-i18n="admin.gpx.name_label">admin.gpx.name_label</label>
+      <input id="gpxDisplayName" maxlength="300" />
+    </div>
+    <p data-i18n="admin.gpx.sequence_help">admin.gpx.sequence_help</p>
+    <button id="gpxSequenceReverseBtn" class="secondary hidden" type="button" data-i18n="admin.gpx.reverse_order_btn">admin.gpx.reverse_order_btn</button>
+    <ol id="gpxCheckpointOrderList" class="gpx-checkpoint-order-list"></ol>
+    <div class="dialog-actions">
+      <button id="gpxSequenceCancelBtn" class="secondary" type="button" data-i18n="admin.common.cancel_btn">admin.common.cancel_btn</button>
+      <button id="gpxSequenceSaveBtn" type="button" data-i18n="admin.gpx.generate_btn">admin.gpx.generate_btn</button>
     </div>
   </dialog>
 
@@ -702,8 +760,8 @@
   ></script>
   <script id="googleGsiClientScript" src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="./assets/vendor/dompurify-3.4.7.min.js"></script>
-  <script src="./assets/admin-core.js"></script>
-  <script src="./assets/admin-map.js"></script>
-  <script src="./assets/admin-main.js"></script>
+  <script src="./assets/admin-core.js?v=20261228-gpx1"></script>
+  <script src="./assets/admin-map.js?v=20261228-gpx9"></script>
+  <script src="./assets/admin-main.js?v=20261228-gpx10"></script>
 </body>
 </html>

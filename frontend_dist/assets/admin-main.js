@@ -7,8 +7,311 @@ let participantsItems = [];
 let participantsSortKey = "alias_display";
 let participantsSortDir = "asc";
 let pendingParticipantRemoval = null;
+let adminGpxTracks = [];
+let activeAdminGpxTrack = null;
+let gpxSequenceItems = [];
+let gpxEditState = null;
+const gpxEditHistory = [];
 const GOOGLE_GSI_SCRIPT_ID = "googleGsiClientScript";
 let googleGsiReadyPromise = null;
+
+function gpxTrackId() {
+  const value = Number(byId("gpxTrackSelect")?.value || 0);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function selectedAdminGpxTrack() {
+  const id = gpxTrackId();
+  return adminGpxTracks.find((item) => Number(item.gpx_track_id) === id) || null;
+}
+
+function formatAdminGpxLength(meters) {
+  const km = meters == null ? null : formatCompetitionRouteDistanceKm(meters);
+  return km == null ? "" : ` (${km} km)`;
+}
+
+function renderAdminGpxTrackSelect(preferredId = null) {
+  const select = byId("gpxTrackSelect");
+  const selectedId = Number(preferredId || select.value || 0);
+  select.innerHTML = [
+    `<option value="">${esc(tr("admin.gpx.track_select_empty"))}</option>`,
+    ...adminGpxTracks.map((item) => `<option value="${Number(item.gpx_track_id)}">${esc((item.display_name || "") + formatAdminGpxLength(item.route_length_m))}</option>`)
+  ].join("");
+  if (adminGpxTracks.some((item) => Number(item.gpx_track_id) === selectedId)) select.value = String(selectedId);
+  else if (adminGpxTracks.length) select.value = String(adminGpxTracks[0].gpx_track_id);
+  renderSelectedAdminGpxTrack();
+}
+
+async function loadAdminGpxTracks(preferredId = null) {
+  const result = await get(`/api/admin/competitions/gpx-tracks?competition_id=${compId()}`);
+  adminGpxTracks = Array.isArray(result?.items) ? result.items : [];
+  renderAdminGpxTrackSelect(preferredId);
+}
+
+async function renderSelectedAdminGpxTrack() {
+  const selected = selectedAdminGpxTrack();
+  activeAdminGpxTrack = selected;
+  byId("gpxDownloadBtn").disabled = !selected;
+  byId("gpxEditGeometryBtn").disabled = !selected;
+  byId("gpxDeleteBtn").disabled = !selected;
+  byId("gpxParticipantDownload").disabled = !selected;
+  byId("gpxParticipantDownload").checked = String(selected?.participant_download_enabled || "N").toUpperCase() === "Y";
+  if (!selected) {
+    clearCheckpointOverviewGpxTrack();
+    return;
+  }
+  try {
+    const data = await get(`/api/admin/competitions/gpx-tracks/${Number(selected.gpx_track_id)}/geometry`);
+    if (Number(selected.gpx_track_id) !== gpxTrackId()) return;
+    activeAdminGpxTrack = data;
+    setCheckpointOverviewGpxTrack(data);
+  } catch (error) {
+    showMsg("gpxManagerMsg", false, humanizeError(error.message, error.details));
+  }
+}
+
+async function openGpxManager() {
+  showMsg("gpxManagerMsg", false, "");
+  await loadAdminGpxTracks(activeAdminGpxTrack?.gpx_track_id);
+  if (!byId("gpxManagerDialog").open) byId("gpxManagerDialog").showModal();
+}
+
+function gpxDefaultOrderedPoints() {
+  if (!competitionRouteIsCurrent() || !Array.isArray(currentCompetitionRoute?.route_order_json)) return [];
+  return buildCalculatedRoutePoints(buildCheckpointMapPoints(), currentCompetitionRoute);
+}
+
+function renderGpxSequencePreview() {
+  const selected = gpxSequenceItems.filter((item) => item.included).map((item, index) => ({ ...item.point, orderNo: index + 1 }));
+  drawRouteForOrderedPoints(cpOverviewMap, cpOverviewRoutesLayer, selected);
+}
+
+function renderGpxSequenceList() {
+  const list = byId("gpxCheckpointOrderList");
+  const isSequential = String(currentCompetitionType || "R").toUpperCase() === "S";
+  byId("gpxSequenceReverseBtn").classList.toggle("hidden", !canReverseGpxSequence());
+  list.innerHTML = gpxSequenceItems.map((item, index) => {
+    const special = item.point.checkpointType === "START" || item.point.checkpointType === "FINISH";
+    const fixed = isSequential || special;
+    const includeControl = isSequential
+      ? "<span></span>"
+      : `<input type="checkbox" data-gpx-include="${index}" ${item.included ? "checked" : ""} ${special ? "disabled" : ""} aria-label="${esc(tr("admin.gpx.include_checkpoint_label"))}" />`;
+    return `<li class="gpx-checkpoint-order-item" data-index="${index}" draggable="${fixed ? "false" : "true"}">
+      <span class="gpx-checkpoint-order-handle" aria-hidden="true">${fixed ? "" : "☰"}</span>
+      <span>${esc(item.point.title || String(item.point.checkpointId))}</span>
+      ${includeControl}
+    </li>`;
+  }).join("");
+  renderGpxSequencePreview();
+}
+
+function canReverseGpxSequence() {
+  return String(currentCompetitionType || "R").toUpperCase() === "R";
+}
+
+function reverseGpxSequence() {
+  if (!canReverseGpxSequence()) return;
+  const normalItems = gpxSequenceItems.filter(({ point }) => !isSpecialCheckpointType(point.checkpointType));
+  gpxSequenceItems = gpxSequenceItems.map((item) =>
+    isSpecialCheckpointType(item.point.checkpointType) ? item : normalItems.pop()
+  );
+  renderGpxSequenceList();
+}
+
+function openGpxSequenceDialog() {
+  const points = gpxDefaultOrderedPoints();
+  if (points.length < 2) {
+    showMsg("gpxManagerMsg", false, tr("admin.gpx.route_not_current_msg"));
+    return;
+  }
+  gpxSequenceItems = points.map((point) => ({ point, included: true }));
+  byId("gpxDisplayName").value = "";
+  showMsg("gpxSequenceMsg", false, "");
+  renderGpxSequenceList();
+  byId("gpxSequenceDialog").showModal();
+}
+
+async function generateAdminGpxTrack() {
+  const displayName = byId("gpxDisplayName").value.trim();
+  if (!displayName) {
+    showMsg("gpxSequenceMsg", false, tr("admin.gpx.name_required_msg"));
+    return;
+  }
+  const checkpointIds = gpxSequenceItems
+    .filter((item) => item.included)
+    .map((item) => Number(item.point.checkpointId));
+  if (checkpointIds.length < 2) {
+    showMsg("gpxSequenceMsg", false, tr("admin.gpx.minimum_checkpoints_msg"));
+    return;
+  }
+  byId("gpxSequenceSaveBtn").disabled = true;
+  showMsg("gpxSequenceMsg", true, tr("admin.gpx.generating_msg"));
+  try {
+    const result = await post("/api/admin/competitions/gpx-tracks/generate", {
+      competition_id: compId(),
+      display_name: displayName,
+      checkpoint_ids: checkpointIds,
+      save_mode: "NEW"
+    });
+    byId("gpxSequenceDialog").close();
+    await loadAdminGpxTracks(result.gpx_track_id);
+    setCheckpointOverviewGpxTrack(result);
+    refreshCheckpointOverviewRouteDisplay();
+    showMsg("gpxManagerMsg", true, tr("admin.gpx.generated_msg"));
+  } catch (error) {
+    const message = error.message.startsWith("api.error.gpx_router_")
+      ? tr(error.message)
+      : humanizeError(error.message, error.details);
+    const routerStatus = error.details?.router_status;
+    const routerError = error.details?.router_error;
+    const remoteDetails = [routerStatus ? `HTTP ${routerStatus}` : "", routerError].filter(Boolean).join(" · ");
+    showMsg("gpxSequenceMsg", false, remoteDetails ? `${message} BRouter (${remoteDetails})` : message);
+  } finally {
+    byId("gpxSequenceSaveBtn").disabled = false;
+  }
+}
+
+function setGpxEditPanelVisible(visible) {
+  byId("gpxEditPanel").classList.toggle("hidden", !visible);
+  byId("cpOverviewMapDialog").classList.toggle("gpx-editing", visible);
+  requestAnimationFrame(() => cpOverviewMap?.invalidateSize());
+}
+
+function resetGpxEditState() {
+  const wasEditing = !!gpxEditState;
+  gpxEditState = null;
+  gpxEditHistory.length = 0;
+  setCheckpointOverviewGpxMapClickHandler(null);
+  setGpxEditPanelVisible(false);
+  window.onAdminGpxTrackClick = null;
+  setCheckpointOverviewGpxEditPreview(null, null, []);
+  if (wasEditing) {
+    setCheckpointOverviewCheckpointsVisible(true);
+    renderCheckpointVisibilityButton();
+  }
+}
+
+function rememberGpxEdit() {
+  gpxEditHistory.push({ ...gpxEditState, replacementPoints: [...gpxEditState.replacementPoints] });
+  if (gpxEditHistory.length > 50) gpxEditHistory.shift();
+}
+
+function undoGpxEdit() {
+  const previous = gpxEditHistory.pop();
+  if (!previous) return;
+  gpxEditState = previous;
+  updateGpxEditMessage();
+}
+
+function updateGpxEditMessage() {
+  if (!gpxEditState) return;
+  let key = "admin.gpx.edit_select_start_msg";
+  if (gpxEditState.start && !gpxEditState.end) key = "admin.gpx.edit_select_end_msg";
+  if (gpxEditState.start && gpxEditState.end) key = "admin.gpx.edit_add_points_msg";
+  setCheckpointOverviewGpxEditPreview(gpxEditState.start, gpxEditState.end, gpxEditState.replacementPoints, (index, draft) => {
+    rememberGpxEdit();
+    if (draft) {
+      gpxEditState.replacementPoints = draft;
+    } else {
+      gpxEditState.replacementPoints.splice(index, 1);
+    }
+    updateGpxEditMessage();
+  }, (side) => {
+    rememberGpxEdit();
+    const remaining = side === "start" ? gpxEditState.end : gpxEditState.start;
+    gpxEditState = { start: remaining, end: null, replacementPoints: [] };
+    updateGpxEditMessage();
+  });
+  showMsg("cpOverviewRouteMsg", true, tr(key));
+}
+
+function beginGpxGeometryEdit() {
+  if (!activeAdminGpxTrack?.geometry?.length) return;
+  gpxEditState = { start: null, end: null, replacementPoints: [] };
+  byId("gpxEditName").value = activeAdminGpxTrack.display_name || "";
+  byId("gpxEditSaveMode").value = "UPDATE";
+  setGpxEditPanelVisible(true);
+  if (byId("gpxManagerDialog").open) byId("gpxManagerDialog").close();
+  setCheckpointOverviewCheckpointsVisible(false);
+  renderCheckpointVisibilityButton();
+  window.onAdminGpxTrackClick = (boundary) => {
+    if (!gpxEditState || gpxEditState.end || boundary.order === gpxEditState.start?.order) return;
+    rememberGpxEdit();
+    if (!gpxEditState.start) gpxEditState.start = boundary;
+    else {
+      const [start, end] = [gpxEditState.start, boundary].sort((a, b) => a.order - b.order);
+      gpxEditState.start = start;
+      gpxEditState.end = end;
+      const innerPoints = activeAdminGpxTrack.geometry.slice(Math.floor(start.order) + 1, Math.ceil(end.order));
+      const handleStep = Math.max(1, Math.ceil(innerPoints.length / 6));
+      gpxEditState.replacementPoints = innerPoints.map(({ lat, lon }, i) => ({
+        lat, lon, handle: i % handleStep === Math.floor(handleStep / 2)
+      }));
+    }
+    updateGpxEditMessage();
+  };
+  setCheckpointOverviewGpxMapClickHandler((latlng) => {
+    if (!gpxEditState?.end) return;
+    const { start, end, replacementPoints } = gpxEditState;
+    const points = [start, ...replacementPoints, end]
+      .map(({ lat, lon }) => cpOverviewMap.latLngToLayerPoint([lat, lon]));
+    const click = cpOverviewMap.latLngToLayerPoint(latlng);
+    let insertAt = 0;
+    let nearest = Infinity;
+    for (let i = 0; i < points.length - 1; i += 1) {
+      const distance = L.LineUtil.pointToSegmentDistance(click, points[i], points[i + 1]);
+      if (distance < nearest) {
+        nearest = distance;
+        insertAt = i;
+      }
+    }
+    rememberGpxEdit();
+    replacementPoints.splice(insertAt, 0, { lat: latlng.lat, lon: latlng.lng, handle: true });
+    updateGpxEditMessage();
+  });
+  updateGpxEditMessage();
+}
+
+async function saveGpxGeometryEdit() {
+  if (!gpxEditState?.end || !activeAdminGpxTrack) {
+    showMsg("cpOverviewRouteMsg", false, tr("admin.gpx.edit_interval_required_msg"));
+    return;
+  }
+  const displayName = byId("gpxEditName").value.trim();
+  if (!displayName) {
+    showMsg("cpOverviewRouteMsg", false, tr("admin.gpx.name_required_msg"));
+    return;
+  }
+  try {
+    const { start, end, replacementPoints } = gpxEditState;
+    // Keep the original API indices. Include interior boundaries in the splice
+    // so the portions of the original segments outside the selection remain.
+    const points = [...replacementPoints];
+    if (!Number.isInteger(start.order)) points.unshift(start);
+    if (!Number.isInteger(end.order)) points.push(end);
+    const result = await post("/api/admin/competitions/gpx-tracks/edit", {
+      gpx_track_id: Number(activeAdminGpxTrack.gpx_track_id),
+      expected_file_sha256: activeAdminGpxTrack.file_sha256,
+      start_index: Math.floor(start.order),
+      end_index: Math.ceil(end.order),
+      replacement_points: points.map(({ lat, lon }) => ({ lat, lon })),
+      save_mode: byId("gpxEditSaveMode").value,
+      display_name: displayName
+    });
+    resetGpxEditState();
+    await loadAdminGpxTracks(result.gpx_track_id);
+    setCheckpointOverviewGpxTrack(result);
+    showMsg("cpOverviewRouteMsg", true, tr("admin.gpx.edit_saved_msg") + formatAdminGpxLength(result.route_length_m));
+  } catch (error) {
+    showMsg("cpOverviewRouteMsg", false, humanizeError(error.message, error.details));
+  }
+}
+
+function renderCheckpointVisibilityButton() {
+  byId("cpOverviewCheckpointsToggleBtn").textContent = isCheckpointOverviewCheckpointsVisible()
+    ? tr("admin.gpx.hide_checkpoints_btn")
+    : tr("admin.gpx.show_checkpoints_btn");
+}
 
 function ensureGoogleGsiReady() {
   if (window.google && window.google.accounts && window.google.accounts.id) {
@@ -2307,6 +2610,8 @@ byId("showCheckpointMapBtn").onclick = async () => {
     renderCheckpointOverviewLabelsToggle();
     renderCheckpointOverviewRouteControls();
     await openCheckpointOverviewMap();
+    await loadAdminGpxTracks(activeAdminGpxTrack?.gpx_track_id);
+    renderCheckpointVisibilityButton();
   } catch (e) {
     showMsg("topMsg", false, humanizeError(e.message, e.details));
   }
@@ -2323,10 +2628,110 @@ byId("cpOverviewLabelsToggleBtn").onclick = () => {
   else closeAllCheckpointLabels();
   renderCheckpointOverviewLabelsToggle();
 };
+byId("cpOverviewCheckpointsToggleBtn").onclick = () => {
+  setCheckpointOverviewCheckpointsVisible(!isCheckpointOverviewCheckpointsVisible());
+  renderCheckpointVisibilityButton();
+};
+byId("cpOverviewGpxBtn").onclick = () => openGpxManager().catch((error) => showMsg("topMsg", false, humanizeError(error.message, error.details)));
+byId("gpxManagerCloseBtn").onclick = () => {
+  resetGpxEditState();
+  byId("gpxManagerDialog").close();
+};
+byId("gpxTrackSelect").onchange = () => renderSelectedAdminGpxTrack();
+byId("gpxCreateBtn").onclick = () => openGpxSequenceDialog();
+byId("gpxSequenceCancelBtn").onclick = () => {
+  byId("gpxSequenceDialog").close();
+  refreshCheckpointOverviewRouteDisplay();
+};
+byId("gpxSequenceSaveBtn").onclick = () => generateAdminGpxTrack();
+byId("gpxSequenceReverseBtn").onclick = reverseGpxSequence;
+byId("gpxCheckpointOrderList").addEventListener("change", (event) => {
+  const checkbox = event.target.closest("input[data-gpx-include]");
+  if (!checkbox) return;
+  const index = Number(checkbox.dataset.gpxInclude);
+  if (gpxSequenceItems[index]) gpxSequenceItems[index].included = checkbox.checked;
+  renderGpxSequencePreview();
+});
+let draggedGpxSequenceIndex = null;
+byId("gpxCheckpointOrderList").addEventListener("dragstart", (event) => {
+  const item = event.target.closest(".gpx-checkpoint-order-item[draggable='true']");
+  if (!item) return;
+  draggedGpxSequenceIndex = Number(item.dataset.index);
+  item.classList.add("dragging");
+});
+byId("gpxCheckpointOrderList").addEventListener("dragend", (event) => {
+  event.target.closest(".gpx-checkpoint-order-item")?.classList.remove("dragging");
+  draggedGpxSequenceIndex = null;
+});
+byId("gpxCheckpointOrderList").addEventListener("dragover", (event) => {
+  const target = event.target.closest(".gpx-checkpoint-order-item[draggable='true']");
+  if (!target || draggedGpxSequenceIndex == null) return;
+  event.preventDefault();
+  const targetIndex = Number(target.dataset.index);
+  if (targetIndex === draggedGpxSequenceIndex) return;
+  const [moved] = gpxSequenceItems.splice(draggedGpxSequenceIndex, 1);
+  gpxSequenceItems.splice(targetIndex, 0, moved);
+  draggedGpxSequenceIndex = targetIndex;
+  renderGpxSequenceList();
+});
+byId("gpxDownloadBtn").onclick = () => {
+  const id = gpxTrackId();
+  if (id) window.location.href = `/api/admin/competitions/gpx-tracks/${id}/download`;
+};
+byId("gpxParticipantDownload").onchange = async () => {
+  const selected = selectedAdminGpxTrack();
+  if (!selected) return;
+  try {
+    await post("/api/admin/competitions/gpx-tracks/participant-download", {
+      gpx_track_id: Number(selected.gpx_track_id),
+      enabled: byId("gpxParticipantDownload").checked
+    });
+    selected.participant_download_enabled = byId("gpxParticipantDownload").checked ? "Y" : "N";
+    showMsg("gpxManagerMsg", true, tr("admin.gpx.participant_download_saved_msg"));
+  } catch (error) {
+    byId("gpxParticipantDownload").checked = String(selected.participant_download_enabled || "N").toUpperCase() === "Y";
+    showMsg("gpxManagerMsg", false, humanizeError(error.message, error.details));
+  }
+};
+byId("gpxDeleteBtn").onclick = async () => {
+  const selected = selectedAdminGpxTrack();
+  if (!selected || !window.confirm(tr("admin.gpx.delete_confirm_msg"))) return;
+  try {
+    await post("/api/admin/competitions/gpx-tracks/delete", { gpx_track_id: Number(selected.gpx_track_id) });
+    activeAdminGpxTrack = null;
+    clearCheckpointOverviewGpxTrack();
+    await loadAdminGpxTracks();
+    showMsg("gpxManagerMsg", true, tr("admin.gpx.deleted_msg"));
+  } catch (error) {
+    showMsg("gpxManagerMsg", false, humanizeError(error.message, error.details));
+  }
+};
+byId("gpxEditGeometryBtn").onclick = () => beginGpxGeometryEdit();
+byId("gpxEditDirectBtn").onclick = () => {
+  if (!gpxEditState?.replacementPoints.length) return;
+  rememberGpxEdit();
+  gpxEditState.replacementPoints = [];
+  updateGpxEditMessage();
+};
+byId("gpxEditClearBtn").onclick = () => {
+  if (!gpxEditState?.start) return;
+  rememberGpxEdit();
+  gpxEditState.start = null;
+  gpxEditState.end = null;
+  gpxEditState.replacementPoints = [];
+  updateGpxEditMessage();
+};
+byId("gpxEditSaveBtn").onclick = () => saveGpxGeometryEdit();
+byId("gpxEditCancelBtn").onclick = () => {
+  resetGpxEditState();
+  showMsg("cpOverviewRouteMsg", false, "");
+};
 byId("cpOverviewMapLayerSelect").onchange = () => {
   const selected = selectedMapLayerCode();
   if (selected) localStorage.setItem(lastCpOverviewMapLayerKey, selected);
-  openCheckpointOverviewMap().catch((e) => showMsg("topMsg", false, humanizeError(e.message, e.details)));
+  openCheckpointOverviewMap()
+    .then(() => { if (gpxEditState) updateGpxEditMessage(); })
+    .catch((e) => showMsg("topMsg", false, humanizeError(e.message, e.details)));
 };
 byId("cpDialogMapLayerSelect").onchange = () => {
   const selected = selectedMapLayerCode("cpDialogMapLayerSelect", lastCpDialogMapLayerKey);
@@ -2348,11 +2753,18 @@ byId("cpOverviewMapCloseBtn").onclick = () => {
   setCheckpointOverviewSize(false);
   byId("cpOverviewMapDialog").close();
 };
+byId("cpOverviewMapDialog").addEventListener("cancel", (event) => {
+  if (!gpxEditState) return;
+  event.preventDefault();
+  undoGpxEdit();
+});
 byId("cpOverviewMapDialog").addEventListener("close", () => {
   showMsg("cpOverviewRouteMsg", false, "");
   cpOverviewLabelsOpen = false;
   renderCheckpointOverviewLabelsToggle();
   if (cpOverviewFullscreen) setCheckpointOverviewSize(false);
+  resetGpxEditState();
+  if (byId("gpxManagerDialog").open) byId("gpxManagerDialog").close();
 });
 
 byId("newQuestionBtn").onclick = () => {

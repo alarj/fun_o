@@ -9,6 +9,7 @@ grant execute on pkg_submissions to FUNO_API;
 grant execute on pkg_i18n to FUNO_API;
 grant execute on pkg_results to FUNO_API;
 grant execute on pkg_competitor to FUNO_API;
+grant execute on pkg_gpx_tracks to FUNO_API;
 
 -- Optional: if API schema should call short names, run these under FUNO_API:
 -- create synonym pkg_auth for FUNO_APP.pkg_auth;

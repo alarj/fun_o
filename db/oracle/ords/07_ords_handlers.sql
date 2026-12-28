@@ -3013,6 +3013,140 @@ begin
     ]'
   );
 
+  -- GET /funo/admin/gpx-tracks?competition_id=..&user_id=.. or ?gpx_track_id=..&user_id=..
+  ORDS.DEFINE_TEMPLATE(p_module_name => c_module_name, p_pattern => 'admin/gpx-tracks');
+  ORDS.DEFINE_HANDLER(
+    p_module_name => c_module_name,
+    p_pattern     => 'admin/gpx-tracks',
+    p_method      => 'GET',
+    p_source_type => ORDS.source_type_plsql,
+    p_source      => q'~ -- NOSONAR
+      declare
+        l_json clob;
+      begin
+        if :gpx_track_id is not null then
+          FUNO_APP.pkg_gpx_tracks.get_admin_json(
+            p_gpx_track_id => to_number(:gpx_track_id),
+            p_user_id => to_number(:user_id),
+            o_item_json => l_json
+          );
+          owa_util.mime_header('application/json', false);
+          owa_util.http_header_close;
+          htp.p(nvl(l_json, '{}'));
+        else
+          FUNO_APP.pkg_gpx_tracks.list_admin_json(
+            p_competition_id => to_number(:competition_id),
+            p_user_id => to_number(:user_id),
+            o_items_json => l_json
+          );
+          owa_util.mime_header('application/json', false);
+          owa_util.http_header_close;
+          htp.p('{"items":' || nvl(l_json, '[]') || '}');
+        end if;
+      end;
+    ~'
+  );
+  ORDS.DEFINE_PARAMETER(p_module_name => c_module_name, p_pattern => 'admin/gpx-tracks', p_method => 'GET', p_name => 'competition_id', p_bind_variable_name => 'competition_id', p_source_type => 'URI', p_param_type => 'INT', p_access_method => 'IN');
+  ORDS.DEFINE_PARAMETER(p_module_name => c_module_name, p_pattern => 'admin/gpx-tracks', p_method => 'GET', p_name => 'gpx_track_id', p_bind_variable_name => 'gpx_track_id', p_source_type => 'URI', p_param_type => 'INT', p_access_method => 'IN');
+  ORDS.DEFINE_PARAMETER(p_module_name => c_module_name, p_pattern => 'admin/gpx-tracks', p_method => 'GET', p_name => 'user_id', p_bind_variable_name => 'user_id', p_source_type => 'URI', p_param_type => 'INT', p_access_method => 'IN');
+
+  -- POST /funo/admin/gpx-tracks
+  ORDS.DEFINE_HANDLER(
+    p_module_name => c_module_name,
+    p_pattern     => 'admin/gpx-tracks',
+    p_method      => 'POST',
+    p_source_type => ORDS.source_type_plsql,
+    p_mimes_allowed => 'application/json',
+    p_source      => q'~ -- NOSONAR
+      declare
+        l_body json_object_t;
+        l_action varchar2(30);
+        l_gpx_track_id number;
+      begin
+        l_body := json_object_t.parse(:body_text);
+        l_action := upper(l_body.get_string('action'));
+        if l_action = 'CREATE' then
+          FUNO_APP.pkg_gpx_tracks.create_track(
+            p_competition_id => l_body.get_number('competition_id'),
+            p_display_name => l_body.get_string('display_name'),
+            p_storage_rel_path => l_body.get_string('storage_rel_path'),
+            p_checkpoint_order_json => l_body.get_clob('checkpoint_order_json'),
+            p_route_length_m => l_body.get_number('route_length_m'),
+            p_file_sha256 => l_body.get_string('file_sha256'),
+            p_created_by => l_body.get_number('user_id'),
+            o_gpx_track_id => l_gpx_track_id
+          );
+        elsif l_action = 'UPDATE' then
+          l_gpx_track_id := l_body.get_number('gpx_track_id');
+          FUNO_APP.pkg_gpx_tracks.update_track(
+            p_gpx_track_id => l_gpx_track_id,
+            p_display_name => l_body.get_string('display_name'),
+            p_storage_rel_path => l_body.get_string('storage_rel_path'),
+            p_checkpoint_order_json => l_body.get_clob('checkpoint_order_json'),
+            p_route_length_m => l_body.get_number('route_length_m'),
+            p_file_sha256 => l_body.get_string('file_sha256'),
+            p_expected_file_sha256 => l_body.get_string('expected_file_sha256'),
+            p_updated_by => l_body.get_number('user_id')
+          );
+        elsif l_action = 'SET_PARTICIPANT_DOWNLOAD' then
+          l_gpx_track_id := l_body.get_number('gpx_track_id');
+          FUNO_APP.pkg_gpx_tracks.set_participant_download(
+            p_gpx_track_id => l_gpx_track_id,
+            p_enabled => l_body.get_string('enabled'),
+            p_updated_by => l_body.get_number('user_id')
+          );
+        elsif l_action = 'DELETE' then
+          l_gpx_track_id := l_body.get_number('gpx_track_id');
+          FUNO_APP.pkg_gpx_tracks.soft_delete_track(
+            p_gpx_track_id => l_gpx_track_id,
+            p_deleted_by => l_body.get_number('user_id')
+          );
+        else
+          raise_application_error(-20237, 'invalid GPX action');
+        end if;
+        owa_util.mime_header('application/json', false);
+        owa_util.http_header_close;
+        htp.p(json_object('ok' value 'true' format json, 'gpx_track_id' value l_gpx_track_id));
+      end;
+    ~'
+  );
+  -- GET /funo/competitor/gpx-tracks?competition_id=..&user_id=.. or ?gpx_track_id=..&user_id=..
+  ORDS.DEFINE_TEMPLATE(p_module_name => c_module_name, p_pattern => 'competitor/gpx-tracks');
+  ORDS.DEFINE_HANDLER(
+    p_module_name => c_module_name,
+    p_pattern     => 'competitor/gpx-tracks',
+    p_method      => 'GET',
+    p_source_type => ORDS.source_type_plsql,
+    p_source      => q'~ -- NOSONAR
+      declare
+        l_json clob;
+      begin
+        if :gpx_track_id is not null then
+          FUNO_APP.pkg_gpx_tracks.get_participant_json(
+            p_gpx_track_id => to_number(:gpx_track_id),
+            p_user_id => to_number(:user_id),
+            o_item_json => l_json
+          );
+          owa_util.mime_header('application/json', false);
+          owa_util.http_header_close;
+          htp.p(nvl(l_json, '{}'));
+        else
+          FUNO_APP.pkg_gpx_tracks.list_participant_json(
+            p_competition_id => to_number(:competition_id),
+            p_user_id => to_number(:user_id),
+            o_items_json => l_json
+          );
+          owa_util.mime_header('application/json', false);
+          owa_util.http_header_close;
+          htp.p('{"items":' || nvl(l_json, '[]') || '}');
+        end if;
+      end;
+    ~'
+  );
+  ORDS.DEFINE_PARAMETER(p_module_name => c_module_name, p_pattern => 'competitor/gpx-tracks', p_method => 'GET', p_name => 'competition_id', p_bind_variable_name => 'competition_id', p_source_type => 'URI', p_param_type => 'INT', p_access_method => 'IN');
+  ORDS.DEFINE_PARAMETER(p_module_name => c_module_name, p_pattern => 'competitor/gpx-tracks', p_method => 'GET', p_name => 'gpx_track_id', p_bind_variable_name => 'gpx_track_id', p_source_type => 'URI', p_param_type => 'INT', p_access_method => 'IN');
+  ORDS.DEFINE_PARAMETER(p_module_name => c_module_name, p_pattern => 'competitor/gpx-tracks', p_method => 'GET', p_name => 'user_id', p_bind_variable_name => 'user_id', p_source_type => 'URI', p_param_type => 'INT', p_access_method => 'IN');
+
   commit;
 end;
 /

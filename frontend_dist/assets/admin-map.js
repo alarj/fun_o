@@ -11,6 +11,11 @@ function cpDialogViewStorageKey(crs = null) {
 let cpOverlayLayer = null;
 let cpOverviewOverlayLayer = null;
 let cpOverviewRouteVisible = false;
+let cpOverviewGpxLayer = null;
+let cpOverviewGpxEditLayer = null;
+let cpOverviewGpxTrack = null;
+let cpOverviewCheckpointsVisible = true;
+let cpOverviewGpxMapClickHandler = null;
 let selectMeasureCanvas = null;
 let selectMeasureContext = null;
 
@@ -39,6 +44,15 @@ function ensureCheckpointRadiusPane(mapRef, target = "dialog") {
     pane.style.zIndex = "560";
     pane.style.pointerEvents = "none";
   }
+  return paneName;
+}
+
+function ensureGpxTrackPane(mapRef) {
+  if (!mapRef?.createPane) return null;
+  const paneName = "gpxTrackPaneOverview";
+  let pane = mapRef.getPane?.(paneName);
+  if (!pane) pane = mapRef.createPane(paneName);
+  if (pane?.style) pane.style.zIndex = "390";
   return paneName;
 }
 
@@ -485,18 +499,190 @@ function createCpOverviewMap(targetCrs) {
     cpOverviewOverlayLayer = null;
     cpOverviewLayer = null;
     cpOverviewRoutesLayer = null;
+    cpOverviewGpxLayer = null;
+    cpOverviewGpxEditLayer = null;
     cpOverviewZoomHandler = null;
     cpOverviewMarkers = [];
   }
   const options = { zoomControl: true, dragging: true, scrollWheelZoom: true };
   const customCrs = createCustomCrs(targetCrs);
   if (customCrs) options.crs = customCrs;
+  if (targetCrs === "EPSG:3301") options.bounceAtZoomLimits = false;
   cpOverviewMap = L.map("cpOverviewMap", options);
+  ensureGpxTrackPane(cpOverviewMap);
+  cpOverviewGpxLayer = L.layerGroup().addTo(cpOverviewMap);
+  cpOverviewGpxEditLayer = L.layerGroup().addTo(cpOverviewMap);
   cpOverviewLayer = L.layerGroup().addTo(cpOverviewMap);
   cpOverviewRoutesLayer = L.layerGroup().addTo(cpOverviewMap);
+  cpOverviewMap.on("click", (event) => {
+    if (typeof cpOverviewGpxMapClickHandler === "function") cpOverviewGpxMapClickHandler(event.latlng);
+  });
   cpOverviewMap.on("moveend", writeLastCpOverviewView);
   cpOverviewCurrentCrs = targetCrs;
   return previousView;
+}
+
+function setCheckpointOverviewGpxMapClickHandler(handler) {
+  cpOverviewGpxMapClickHandler = typeof handler === "function" ? handler : null;
+}
+
+function setCheckpointOverviewCheckpointsVisible(visible) {
+  cpOverviewCheckpointsVisible = !!visible;
+  if (!cpOverviewMap) return cpOverviewCheckpointsVisible;
+  [cpOverviewLayer, cpOverviewRoutesLayer].forEach((layer) => {
+    if (!layer) return;
+    if (cpOverviewCheckpointsVisible && !cpOverviewMap.hasLayer(layer)) layer.addTo(cpOverviewMap);
+    if (!cpOverviewCheckpointsVisible && cpOverviewMap.hasLayer(layer)) cpOverviewMap.removeLayer(layer);
+  });
+  if (!cpOverviewCheckpointsVisible) cpOverviewMap.closePopup();
+  return cpOverviewCheckpointsVisible;
+}
+
+function isCheckpointOverviewCheckpointsVisible() {
+  return cpOverviewCheckpointsVisible;
+}
+
+function clearCheckpointOverviewGpxTrack() {
+  cpOverviewGpxTrack = null;
+  if (cpOverviewGpxLayer) cpOverviewGpxLayer.clearLayers();
+  if (cpOverviewGpxEditLayer) cpOverviewGpxEditLayer.clearLayers();
+}
+
+function moveGpxSectionPoints(section, handleIndex, position, weights) {
+  const origin = section[handleIndex];
+  return section.map((point, index) => {
+    const weight = weights[index];
+    if (!weight) return point;
+    return {
+      ...point,
+      lat: point.lat + (position.lat - origin.lat) * weight,
+      lon: point.lon + (position.lng - origin.lon) * weight
+    };
+  });
+}
+
+function gpxSectionDragWeights(section, handleIndex, distance) {
+  let left = handleIndex - 1;
+  while (left > 0 && !section[left].handle) left--;
+  let right = handleIndex + 1;
+  while (right < section.length - 1 && !section[right].handle) right++;
+  const offsets = [0];
+  for (let i = left + 1; i <= right; i++) {
+    offsets.push(offsets.at(-1) + distance(section[i - 1], section[i]));
+  }
+  const center = offsets[handleIndex - left];
+  const end = offsets.at(-1);
+  return section.map((_, index) => {
+    if (index <= left || index >= right) return 0;
+    if (index === handleIndex) return 1;
+    const offset = offsets[index - left];
+    if (index < handleIndex) return center > 0 ? offset / center : 1;
+    return end > center ? (end - offset) / (end - center) : 1;
+  });
+}
+
+function setCheckpointOverviewGpxEditPreview(start, end, replacementPoints = [], onPointChange, onEndpointRemove) {
+  if (!cpOverviewGpxEditLayer) return;
+  cpOverviewGpxEditLayer.clearLayers();
+  const points = Array.isArray(cpOverviewGpxTrack?.geometry) ? cpOverviewGpxTrack.geometry : [];
+  const pane = ensureGpxTrackPane(cpOverviewMap) || undefined;
+  if (start && end) {
+    const section = [start, ...replacementPoints, end];
+    const before = points.slice(0, Math.ceil(start.order));
+    const after = points.slice(Math.floor(end.order) + 1);
+    const preview = (draft) => [...before, ...draft, ...after].map(({ lat, lon }) => [lat, lon]);
+    const trackLines = renderCheckpointOverviewGpxTrack([...before, ...section, ...after]);
+    const sectionLine = L.polyline(section.map(({ lat, lon }) => [lat, lon]), {
+      pane, color: "#198754", weight: 4, interactive: false
+    }).addTo(cpOverviewGpxEditLayer);
+    replacementPoints.forEach(({ lat, lon, handle }, index) => {
+      if (!handle) return;
+      const marker = L.marker([lat, lon], {
+        draggable: true,
+        icon: L.divIcon({ className: "gpx-edit-handle", iconSize: [16, 16] })
+      }).addTo(cpOverviewGpxEditLayer);
+      let weights;
+      marker.on("dragstart", () => {
+        weights = gpxSectionDragWeights(section, index + 1, (a, b) =>
+          cpOverviewMap.distance([a.lat, a.lon], [b.lat, b.lon]));
+      });
+      marker.on("drag", () => {
+        const draft = moveGpxSectionPoints(section, index + 1, marker.getLatLng(), weights);
+        const latLngs = preview(draft);
+        trackLines.forEach((line) => line.setLatLngs(latLngs));
+        sectionLine.setLatLngs(draft.map(({ lat, lon }) => [lat, lon]));
+      });
+      marker.on("dragend", () => {
+        const draft = moveGpxSectionPoints(section, index + 1, marker.getLatLng(), weights);
+        onPointChange(index, draft.slice(1, -1));
+      });
+      marker.on("click", () => onPointChange(index, null));
+    });
+  } else {
+    renderCheckpointOverviewGpxTrack();
+  }
+  for (const [point, side, fillColor] of [[start, "start", "#198754"], [end, "end", "#d93025"]]) {
+    if (!point) continue;
+    L.circleMarker([point.lat, point.lon], {
+      pane, radius: 8, color: "#fff", weight: 2, fillColor, fillOpacity: 1, bubblingMouseEvents: false
+    }).on("click", () => onEndpointRemove(side)).addTo(cpOverviewGpxEditLayer);
+  }
+}
+
+function nearestGpxTrackBoundary(latlng, points) {
+  const zoom = cpOverviewMap.getZoom();
+  const click = cpOverviewMap.project(latlng, zoom);
+  const projected = points.map(({ lat, lon }) => cpOverviewMap.project([lat, lon], zoom));
+  let best = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (let index = 0; index < projected.length - 1; index++) {
+    const a = projected[index];
+    const b = projected[index + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const squaredLength = dx * dx + dy * dy;
+    if (!squaredLength) continue;
+    const ratio = Math.max(0, Math.min(1, ((click.x - a.x) * dx + (click.y - a.y) * dy) / squaredLength));
+    const snapped = L.point(a.x + ratio * dx, a.y + ratio * dy);
+    const distance = click.distanceTo(snapped);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      const order = index + ratio;
+      if (Number.isInteger(order)) {
+        best = { lat: points[order].lat, lon: points[order].lon, order };
+      } else {
+        const position = cpOverviewMap.unproject(snapped, zoom);
+        best = { lat: position.lat, lon: position.lng, order };
+      }
+    }
+  }
+  return best;
+}
+
+function renderCheckpointOverviewGpxTrack(previewPoints = null) {
+  if (!cpOverviewMap || !cpOverviewGpxLayer) return;
+  cpOverviewGpxLayer.clearLayers();
+  const points = previewPoints ?? cpOverviewGpxTrack?.geometry ?? [];
+  const latLngs = points
+    .filter((point) => Number.isFinite(Number(point?.lat)) && Number.isFinite(Number(point?.lon)))
+    .map((point) => [Number(point.lat), Number(point.lon)]);
+  if (latLngs.length < 2) return;
+  const pane = ensureGpxTrackPane(cpOverviewMap) || undefined;
+  const halo = L.polyline(latLngs, { pane, smoothFactor: 0, color: "#ffffff", weight: 7, opacity: 0.9, interactive: false }).addTo(cpOverviewGpxLayer);
+  const line = L.polyline(latLngs, { pane, smoothFactor: 0, color: "#1769aa", weight: 4, opacity: 0.95, interactive: false }).addTo(cpOverviewGpxLayer);
+  if (previewPoints) return [halo, line];
+  const hitLine = L.polyline(latLngs, { pane, smoothFactor: 0, color: "#000000", weight: 18, opacity: 0, interactive: true, bubblingMouseEvents: true }).addTo(cpOverviewGpxLayer);
+  hitLine.on("click", (event) => {
+    if (typeof window.onAdminGpxTrackClick !== "function") return;
+    if (event?.originalEvent) L.DomEvent.stopPropagation(event.originalEvent);
+    const boundary = nearestGpxTrackBoundary(event.latlng, points);
+    if (boundary) window.onAdminGpxTrackClick(boundary);
+  });
+}
+
+function setCheckpointOverviewGpxTrack(track) {
+  cpOverviewGpxTrack = track && Array.isArray(track.geometry) ? track : null;
+  renderCheckpointOverviewGpxTrack();
 }
 
 function applyCheckpointOverviewBaseLayer() {
@@ -1038,6 +1224,7 @@ async function openCheckpointOverviewMap() {
   applyCheckpointOverviewBaseLayer();
   cpOverviewLayer.clearLayers();
   if (cpOverviewRoutesLayer) cpOverviewRoutesLayer.clearLayers();
+  if (cpOverviewGpxLayer) cpOverviewGpxLayer.clearLayers();
   cpOverviewMarkers = [];
   const points = buildCheckpointMapPoints();
   const savedView = readLastCpOverviewView();
@@ -1111,6 +1298,8 @@ async function openCheckpointOverviewMap() {
     };
     cpOverviewMap.on("zoomend", cpOverviewZoomHandler);
   }
+  renderCheckpointOverviewGpxTrack();
+  setCheckpointOverviewCheckpointsVisible(cpOverviewCheckpointsVisible);
   byId("cpOverviewMapDialog").showModal();
   setTimeout(() => {
     cpOverviewMap.invalidateSize();
