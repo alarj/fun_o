@@ -439,6 +439,17 @@ erDiagram
 - `competition_routes.calc_status` lubatud äriväärtused on `PENDING`, `PROCESSING`, `READY`, `FAILED`.
 - `competition_routes.calculation_duration_ms` salvestab ühe arvutuse kestuse millisekundites.
 
+## GPX-radade märkused
+
+- `competition_gpx_tracks` seob ühe võistlusega mitu GPX-faili.
+- `display_name` on aktiivsete kirjete seas ühe võistluse piires tõstutundetu unikaalne nimi.
+- `storage_rel_path` on ainult `GPX_STORAGE_DIR` suhteline tee; absoluutset serveriteed andmebaasis ei hoita.
+- `checkpoint_order_json` hoiab koostamisel kasutatud checkpoint ID-de järjekorda, mitte GPX geomeetriat.
+- `route_length_m` on tegeliku GPX track'i pikkus, mitte `competition_routes` linnulennuline pikkus.
+- `participant_download_enabled` vaikeväärtus on `N` ja lubab aktiivsel võistlejal faili alla laadida ainult väärtuse `Y` korral.
+- `file_sha256` on faili tervikluse ja optimistliku samaaegsuskontrolli versioon.
+- `end_date` rakendab soft-delete'i; soft-delete ei eemalda faili kettalt.
+
 ## Mass-start ja interaction märkused
 
 - `checkpoint_interaction` lubatud äriväärtused on `QUESTION`, `CHECK_ONLY`, `MASS_START`.

@@ -1078,3 +1078,13 @@ Ordering:
 - first by `score` descending (more points ranks higher);
 - for equal score, by `total_elapsed_seconds` ascending (faster total time ranks higher);
 - if both are still equal, implementation may use a stable deterministic fallback such as `user_id` to keep ordering reproducible, but that fallback must not change the displayed business rule above.
+
+## GPX tracks
+
+- FastAPI stores generated GPX 1.1 files under `GPX_STORAGE_DIR`; Docker mounts the host path from `GPX_STORAGE_HOST_DIR` (production default `/srv/fun-o/gpx`).
+- GPX files are runtime data and must not be stored in the repository. Only relative paths and small metadata are registered in Oracle.
+- Initial geometry is requested from `GPX_ROUTER_URL` with `GPX_ROUTER_PROFILE`. Only checkpoint coordinates are sent to the external router.
+- The current `competition_routes` snapshot is authoritative for the eligible checkpoint set and initial order. A stale snapshot blocks GPX generation.
+- Admin file writes are atomic. Updating an existing track writes a new UUID file first and changes metadata only after the new file is complete.
+- Download and geometry reads verify the stored SHA-256 hash. Participant download additionally requires both an active participation and `participant_download_enabled='Y'`.
+- Deleting a track is a database soft delete. Its physical GPX file is intentionally retained until a separate cleanup policy is introduced.

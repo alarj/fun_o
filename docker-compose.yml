@@ -29,6 +29,7 @@ services:
     volumes:
       - ./frontend_dist:/app/frontend_dist:ro
       - ${OVERLAY_STORAGE_HOST_DIR:-./storage/competition_overlays}:/app/storage/competition_overlays
+      - ${GPX_STORAGE_HOST_DIR:-/srv/fun-o/gpx}:/app/storage/gpx
     expose:
       - "8000"
     restart: unless-stopped

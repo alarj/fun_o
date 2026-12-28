@@ -151,6 +151,9 @@ function applyUiTranslations() {
   el("switchCompetitionBtn").textContent = tr("competitor.main.new_btn");
   el("showKpBtn").textContent = tr("competitor.main.show_cp_btn");
   el("mapBtn").textContent = tr("competitor.route_summary.map_open_btn");
+  const gpxHeading = document.createElement("h2");
+  gpxHeading.textContent = tr("competitor.gpx.heading");
+  el("competitionGpxHeading").replaceChildren(gpxHeading);
   el("checkpointSelectLabel").textContent = tr("competitor.main.select_open_cp_label");
   el("textAnswer").placeholder = tr("competitor.answer.text_placeholder");
   el("textSubmitBtn").textContent = tr("competitor.answer.submit_btn");

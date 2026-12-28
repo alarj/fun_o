@@ -11,6 +11,7 @@ import re
 import secrets
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +63,11 @@ class Settings:
     overlay_tile_min_zoom: int = int(os.getenv("OVERLAY_TILE_MIN_ZOOM", "5"))
     overlay_tile_max_zoom: int = int(os.getenv("OVERLAY_TILE_MAX_ZOOM", "14"))
     overlay_tile_token_ttl_seconds: int = int(os.getenv("OVERLAY_TILE_TOKEN_TTL_SECONDS", "86400"))
+    gpx_storage_dir: str = os.getenv("GPX_STORAGE_DIR", "/app/storage/gpx").strip() or "/app/storage/gpx"
+    gpx_router_url: str = os.getenv("GPX_ROUTER_URL", "https://brouter.de/brouter").strip() or "https://brouter.de/brouter"
+    gpx_router_profile: str = os.getenv("GPX_ROUTER_PROFILE", "hiking-mountain").strip() or "hiking-mountain"
+    gpx_router_timeout_seconds: float = float(os.getenv("GPX_ROUTER_TIMEOUT_SECONDS", "90"))
+    gpx_router_max_response_bytes: int = int(os.getenv("GPX_ROUTER_MAX_RESPONSE_BYTES", "5242880"))
     recaptcha_join_v3_site_key: str = os.getenv("RECAPTCHA_JOIN_V3_SITE_KEY", "").strip()
     recaptcha_join_v3_secret_key: str = os.getenv("RECAPTCHA_JOIN_V3_SECRET_KEY", "").strip()
     recaptcha_join_v2_site_key: str = os.getenv("RECAPTCHA_JOIN_V2_SITE_KEY", "").strip()
@@ -840,6 +846,39 @@ class AdminCompetitionRouteProcessPendingRequest(BaseModel):
 
 class AdminCompetitionRouteResponse(BaseModel):
     data: dict[str, Any]
+
+
+class GpxPointRequest(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class AdminGpxGenerateRequest(BaseModel):
+    competition_id: int
+    display_name: str = Field(min_length=1, max_length=300)
+    checkpoint_ids: list[int] = Field(min_length=2)
+    save_mode: str = "NEW"
+    gpx_track_id: int | None = None
+    expected_file_sha256: str | None = None
+
+
+class AdminGpxEditRequest(BaseModel):
+    gpx_track_id: int
+    expected_file_sha256: str
+    start_index: int = Field(ge=0)
+    end_index: int = Field(ge=1)
+    replacement_points: list[GpxPointRequest]
+    save_mode: str = "UPDATE"
+    display_name: str = Field(min_length=1, max_length=300)
+
+
+class AdminGpxDownloadUpdateRequest(BaseModel):
+    gpx_track_id: int
+    enabled: bool
+
+
+class AdminGpxDeleteRequest(BaseModel):
+    gpx_track_id: int
 
 
 class AdminQuestionsOverviewResponse(BaseModel):
@@ -1790,6 +1829,243 @@ async def _post_to_ords(path: str, payload: dict[str, Any]) -> dict[str, Any]:
 
 async def _get_from_ords(path: str, params: dict[str, Any]) -> dict[str, Any]:
     return await _request_ords("GET", path, params)
+
+
+GPX_NS = "http://www.topografix.com/GPX/1/1"
+GPX_FUNO_NS = "https://fun-o.eu/gpx/extensions/1"
+ET.register_namespace("", GPX_NS)
+ET.register_namespace("funo", GPX_FUNO_NS)
+
+
+def _gpx_storage_path(storage_rel_path: str) -> Path:
+    rel = Path(str(storage_rel_path or "").strip())
+    if rel.is_absolute() or ".." in rel.parts or rel.suffix.lower() != ".gpx":
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "INVALID_GPX_PATH", "api.error.invalid_gpx_path")
+    root = Path(settings.gpx_storage_dir).resolve()
+    candidate = (root / rel).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "INVALID_GPX_PATH", "api.error.invalid_gpx_path")
+    return candidate
+
+
+def _atomic_write_gpx(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        with temp_path.open("wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path.exists():
+            temp_path.unlink()
+
+
+def _haversine_m(a: tuple[float, float], b: tuple[float, float]) -> float:
+    lat1, lon1 = a
+    lat2, lon2 = b
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lon = math.radians(lon2 - lon1)
+    value = math.sin(d_phi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lon / 2) ** 2
+    return 6371000.0 * 2 * math.atan2(math.sqrt(value), math.sqrt(max(0.0, 1.0 - value)))
+
+
+def _gpx_route_length_m(points: list[tuple[float, float]]) -> int:
+    return round(sum(_haversine_m(points[index - 1], points[index]) for index in range(1, len(points))))
+
+
+def _gpx_checkpoint_order_json(checkpoints: list[dict[str, Any]]) -> str:
+    return json.dumps([int(item["checkpoint_id"]) for item in checkpoints], separators=(",", ":"))
+
+
+def _build_gpx_bytes(display_name: str, checkpoints: list[dict[str, Any]], points: list[tuple[float, float]]) -> bytes:
+    root = ET.Element(f"{{{GPX_NS}}}gpx", {"version": "1.1", "creator": "fun-o"})
+    metadata = ET.SubElement(root, f"{{{GPX_NS}}}metadata")
+    ET.SubElement(metadata, f"{{{GPX_NS}}}name").text = display_name
+    for checkpoint in checkpoints:
+        waypoint = ET.SubElement(root, f"{{{GPX_NS}}}wpt", {
+            "lat": f"{float(checkpoint['latitude']):.7f}",
+            "lon": f"{float(checkpoint['longitude']):.7f}",
+        })
+        ET.SubElement(waypoint, f"{{{GPX_NS}}}name").text = str(checkpoint.get("title") or checkpoint["checkpoint_id"])
+        ET.SubElement(waypoint, f"{{{GPX_NS}}}type").text = "Waypoint"
+        extensions = ET.SubElement(waypoint, f"{{{GPX_NS}}}extensions")
+        ET.SubElement(extensions, f"{{{GPX_FUNO_NS}}}checkpoint_id").text = str(checkpoint["checkpoint_id"])
+    track = ET.SubElement(root, f"{{{GPX_NS}}}trk")
+    ET.SubElement(track, f"{{{GPX_NS}}}name").text = display_name
+    segment = ET.SubElement(track, f"{{{GPX_NS}}}trkseg")
+    for lat, lon in points:
+        ET.SubElement(segment, f"{{{GPX_NS}}}trkpt", {"lat": f"{lat:.7f}", "lon": f"{lon:.7f}"})
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _parse_gpx_bytes(content: bytes) -> tuple[list[tuple[float, float]], list[dict[str, Any]]]:
+    try:
+        root = ET.fromstring(content)
+        points = [
+            (float(node.attrib["lat"]), float(node.attrib["lon"]))
+            for node in root.findall(f".//{{{GPX_NS}}}trkpt")
+        ]
+        waypoints: list[dict[str, Any]] = []
+        for node in root.findall(f"{{{GPX_NS}}}wpt"):
+            name_node = node.find(f"{{{GPX_NS}}}name")
+            id_node = node.find(f".//{{{GPX_FUNO_NS}}}checkpoint_id")
+            waypoints.append({
+                "checkpoint_id": int(id_node.text) if id_node is not None and id_node.text else None,
+                "title": name_node.text if name_node is not None else "",
+                "latitude": float(node.attrib["lat"]),
+                "longitude": float(node.attrib["lon"]),
+            })
+    except (ET.ParseError, KeyError, TypeError, ValueError) as exc:
+        _raise_api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "INVALID_STORED_GPX", "api.error.invalid_stored_gpx", {"reason": str(exc)})
+    if len(points) < 2:
+        _raise_api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "INVALID_STORED_GPX", "api.error.invalid_stored_gpx")
+    return points, waypoints
+
+
+def _inject_exact_checkpoint_points(
+    route_points: list[tuple[float, float]], checkpoints: list[dict[str, Any]]
+) -> list[tuple[float, float]]:
+    if len(route_points) < 2:
+        return route_points
+    output = list(route_points)
+    cursor = 0
+    for index, checkpoint in enumerate(checkpoints):
+        exact = (float(checkpoint["latitude"]), float(checkpoint["longitude"]))
+        if index == 0:
+            nearest = 0
+        elif index == len(checkpoints) - 1:
+            nearest = len(output) - 1
+        else:
+            remaining = len(checkpoints) - index - 1
+            search_end = max(cursor + 1, len(output) - remaining)
+            nearest = min(range(cursor, search_end), key=lambda point_index: _haversine_m(output[point_index], exact))
+        output[nearest] = exact
+        cursor = min(nearest + 1, len(output) - 1)
+    return output
+
+
+GPX_ROUTER_RETRY_DELAYS_SECONDS = (1, 3)
+# Leave time to send the API error before nginx's 60-second upstream timeout.
+GPX_ROUTER_MAX_TOTAL_SECONDS = 50
+
+
+async def _request_brouter_route(lonlats: str) -> httpx.Response:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + min(settings.gpx_router_timeout_seconds, GPX_ROUTER_MAX_TOTAL_SECONDS)
+    params = {
+        "lonlats": lonlats,
+        "profile": settings.gpx_router_profile,
+        "alternativeidx": 0,
+        "format": "geojson",
+    }
+    async with httpx.AsyncClient() as client:
+        for delay in (*GPX_ROUTER_RETRY_DELAYS_SECONDS, None):
+            try:
+                remaining = deadline - loop.time()
+                async with asyncio.timeout(remaining):
+                    response = await client.get(settings.gpx_router_url, params=params, timeout=remaining)
+            except (httpx.RequestError, TimeoutError) as exc:
+                if delay is None or loop.time() + delay >= deadline:
+                    _raise_api_error(
+                        status.HTTP_502_BAD_GATEWAY, "GPX_ROUTER_UNREACHABLE",
+                        "api.error.gpx_router_unreachable",
+                        {"router_error": type(exc).__name__},
+                    )
+            else:
+                watchdog = response.status_code == 400 and "thread-priority-watchdog" in response.text.lower()
+                retryable = watchdog or response.status_code in (502, 503, 504)
+                if not retryable or delay is None or loop.time() + delay >= deadline:
+                    return response
+            await asyncio.sleep(delay)
+
+
+async def _route_gpx_with_brouter(checkpoints: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    lonlats = "|".join(f"{float(item['longitude']):.7f},{float(item['latitude']):.7f}" for item in checkpoints)
+    response = await _request_brouter_route(lonlats)
+    if response.status_code >= 400:
+        router_error = response.reason_phrase
+        if response.headers.get("content-type", "").lower().startswith("text/plain"):
+            router_error = " ".join(response.text[:1000].split())[:500] or router_error
+        _raise_api_error(
+            status.HTTP_502_BAD_GATEWAY, "GPX_ROUTER_FAILED", "api.error.gpx_router_failed",
+            {"router_status": response.status_code, "router_error": router_error},
+        )
+    if len(response.content) > settings.gpx_router_max_response_bytes:
+        _raise_api_error(status.HTTP_502_BAD_GATEWAY, "GPX_ROUTER_RESPONSE_TOO_LARGE", "api.error.gpx_router_response_too_large")
+    try:
+        payload = response.json()
+        geometry = payload["features"][0]["geometry"]
+        raw_coordinates = geometry["coordinates"]
+        points = [(float(coord[1]), float(coord[0])) for coord in raw_coordinates]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        _raise_api_error(status.HTTP_502_BAD_GATEWAY, "GPX_ROUTER_INVALID_RESPONSE", "api.error.gpx_router_invalid_response", {"reason": str(exc)})
+    if len(points) < 2:
+        _raise_api_error(status.HTTP_502_BAD_GATEWAY, "GPX_ROUTER_EMPTY_RESPONSE", "api.error.gpx_router_empty_response")
+    return _inject_exact_checkpoint_points(points, checkpoints)
+
+
+def _parse_route_order(route_data: dict[str, Any]) -> list[int]:
+    raw_order = route_data.get("route_order_json")
+    if isinstance(raw_order, str):
+        try:
+            raw_order = json.loads(raw_order)
+        except ValueError:
+            raw_order = []
+    if not isinstance(raw_order, list):
+        return []
+    return [int(item["checkpoint_id"]) for item in raw_order if isinstance(item, dict) and isinstance(item.get("checkpoint_id"), int)]
+
+
+async def _admin_gpx_checkpoints(competition_id: int, selected_ids: list[int], user_id: int) -> list[dict[str, Any]]:
+    await _get_from_ords("admin/gpx-tracks", {"competition_id": competition_id, "user_id": user_id})
+    route_data = await _get_from_ords("admin/competitions/route", {"competition_id": competition_id})
+    route_order = _parse_route_order(route_data)
+    if str(route_data.get("is_current") or "N").upper() != "Y" or len(route_order) < 2:
+        _raise_api_error(status.HTTP_409_CONFLICT, "GPX_ROUTE_NOT_CURRENT", "admin.gpx.route_not_current_msg")
+    if len(selected_ids) != len(set(selected_ids)) or any(item not in route_order for item in selected_ids):
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "INVALID_GPX_CHECKPOINT_ORDER", "admin.gpx.invalid_checkpoint_order_msg")
+    overview = await _get_from_ords("admin/competition-overview", {"competition_id": competition_id})
+    competition_type = str(overview.get("type") or overview.get("competition_type") or "R").upper()
+    checkpoint_data = await _get_from_ords(ADMIN_CHECKPOINTS_PATH, {"competition_id": competition_id})
+    raw_items = checkpoint_data.get("items") if isinstance(checkpoint_data, dict) else []
+    by_id = {int(item["checkpoint_id"]): item for item in raw_items if isinstance(item, dict) and isinstance(item.get("checkpoint_id"), int)}
+    if competition_type == "S" and selected_ids != route_order:
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "FIXED_GPX_CHECKPOINT_ORDER", "admin.gpx.fixed_order_msg")
+    start_ids = [item for item in route_order if str(by_id.get(item, {}).get("checkpoint_type") or "NORMAL").upper() == "START"]
+    finish_ids = [item for item in route_order if str(by_id.get(item, {}).get("checkpoint_type") or "NORMAL").upper() == "FINISH"]
+    if start_ids and (not selected_ids or selected_ids[0] != start_ids[0]):
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "GPX_START_REQUIRED", "admin.gpx.start_required_msg")
+    if finish_ids and (not selected_ids or selected_ids[-1] != finish_ids[-1]):
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "GPX_FINISH_REQUIRED", "admin.gpx.finish_required_msg")
+    selected = [by_id.get(checkpoint_id) for checkpoint_id in selected_ids]
+    if any(not item or item.get("latitude") is None or item.get("longitude") is None for item in selected):
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "GPX_CHECKPOINT_COORDINATES_REQUIRED", "admin.gpx.coordinates_required_msg")
+    return [dict(item) for item in selected if item]
+
+
+async def _get_admin_gpx_meta(gpx_track_id: int, user_id: int) -> dict[str, Any]:
+    data = await _get_from_ords("admin/gpx-tracks", {"gpx_track_id": gpx_track_id, "user_id": user_id})
+    if not isinstance(data, dict) or not isinstance(data.get("gpx_track_id"), int):
+        _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_TRACK_NOT_FOUND", "api.error.gpx_track_not_found")
+    return data
+
+
+def _stored_gpx_response(meta: dict[str, Any]) -> FileResponse:
+    path = _gpx_storage_path(str(meta.get("storage_rel_path") or ""))
+    if not path.is_file():
+        _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_FILE_NOT_FOUND", "api.error.gpx_file_not_found")
+    expected_hash = str(meta.get("file_sha256") or "").lower()
+    actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    if not hmac.compare_digest(actual_hash, expected_hash):
+        _raise_api_error(status.HTTP_409_CONFLICT, "GPX_FILE_HASH_MISMATCH", "api.error.gpx_file_hash_mismatch")
+    filename = re.sub(r"[\\/\r\n]+", "_", str(meta.get("display_name") or "track").strip()) + ".gpx"
+    return FileResponse(path, media_type="application/gpx+xml", filename=filename)
 
 
 async def _verify_google_id_token(id_token: str) -> dict[str, Any]:
@@ -5079,6 +5355,235 @@ async def admin_process_pending_competition_routes(req: AdminCompetitionRoutePro
     _clear_all_competitor_runtime_cache()
     processed_count = data.get("processed_count") if isinstance(data, dict) else 0
     return {"processed_count": processed_count if isinstance(processed_count, int) else 0}
+
+
+async def _register_gpx_file(
+    *,
+    competition_id: int,
+    display_name: str,
+    checkpoints: list[dict[str, Any]],
+    points: list[tuple[float, float]],
+    user_id: int,
+    save_mode: str,
+    gpx_track_id: int | None = None,
+    expected_file_sha256: str | None = None,
+) -> dict[str, Any]:
+    clean_name = display_name.strip()
+    content = _build_gpx_bytes(clean_name, checkpoints, points)
+    file_sha256 = hashlib.sha256(content).hexdigest()
+    storage_rel_path = f"{competition_id}/{uuid.uuid4().hex}.gpx"
+    file_path = _gpx_storage_path(storage_rel_path)
+    _atomic_write_gpx(file_path, content)
+    action = "UPDATE" if save_mode == "UPDATE" else "CREATE"
+    payload: dict[str, Any] = {
+        "action": action,
+        "competition_id": competition_id,
+        "display_name": clean_name,
+        "storage_rel_path": storage_rel_path,
+        "checkpoint_order_json": _gpx_checkpoint_order_json(checkpoints),
+        "route_length_m": _gpx_route_length_m(points),
+        "file_sha256": file_sha256,
+        "user_id": user_id,
+    }
+    if action == "UPDATE":
+        if not isinstance(gpx_track_id, int) or not expected_file_sha256:
+            file_path.unlink(missing_ok=True)
+            _raise_api_error(status.HTTP_400_BAD_REQUEST, "GPX_UPDATE_VERSION_REQUIRED", "admin.gpx.update_version_required_msg")
+        payload["gpx_track_id"] = gpx_track_id
+        payload["expected_file_sha256"] = expected_file_sha256
+    try:
+        result = await _post_to_ords("admin/gpx-tracks", payload)
+    except Exception:
+        file_path.unlink(missing_ok=True)
+        raise
+    result_id = result.get("gpx_track_id") if isinstance(result, dict) else None
+    return {
+        "gpx_track_id": result_id if isinstance(result_id, int) else gpx_track_id,
+        "competition_id": competition_id,
+        "display_name": clean_name,
+        "route_length_m": _gpx_route_length_m(points),
+        "file_sha256": file_sha256,
+        "geometry": [{"lat": lat, "lon": lon} for lat, lon in points],
+    }
+
+
+@app.get("/api/admin/competitions/gpx-tracks")
+async def admin_gpx_tracks(
+    competition_id: int,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _require_google_session_user(request, x_user_id)
+    data = await _get_from_ords("admin/gpx-tracks", {"competition_id": competition_id, "user_id": user_id})
+    items = data.get("items") if isinstance(data, dict) else []
+    return {"competition_id": competition_id, "items": items if isinstance(items, list) else []}
+
+
+@app.post("/api/admin/competitions/gpx-tracks/generate")
+async def admin_generate_gpx_track(
+    req: AdminGpxGenerateRequest,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _require_google_session_user(request, x_user_id)
+    save_mode = req.save_mode.strip().upper()
+    if save_mode not in ("NEW", "UPDATE"):
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "INVALID_GPX_SAVE_MODE", "admin.gpx.invalid_save_mode_msg")
+    if save_mode == "UPDATE":
+        meta = await _get_admin_gpx_meta(req.gpx_track_id or 0, user_id)
+        if int(meta.get("competition_id") or 0) != req.competition_id:
+            _raise_api_error(status.HTTP_400_BAD_REQUEST, "GPX_COMPETITION_MISMATCH", "admin.gpx.competition_mismatch_msg")
+    checkpoints = await _admin_gpx_checkpoints(req.competition_id, req.checkpoint_ids, user_id)
+    points = await _route_gpx_with_brouter(checkpoints)
+    return await _register_gpx_file(
+        competition_id=req.competition_id,
+        display_name=req.display_name,
+        checkpoints=checkpoints,
+        points=points,
+        user_id=user_id,
+        save_mode=save_mode,
+        gpx_track_id=req.gpx_track_id,
+        expected_file_sha256=req.expected_file_sha256,
+    )
+
+
+@app.get("/api/admin/competitions/gpx-tracks/{gpx_track_id}/geometry")
+async def admin_gpx_track_geometry(
+    gpx_track_id: int,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _require_google_session_user(request, x_user_id)
+    meta = await _get_admin_gpx_meta(gpx_track_id, user_id)
+    path = _gpx_storage_path(str(meta.get("storage_rel_path") or ""))
+    if not path.is_file():
+        _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_FILE_NOT_FOUND", "api.error.gpx_file_not_found")
+    content = path.read_bytes()
+    if not hmac.compare_digest(hashlib.sha256(content).hexdigest(), str(meta.get("file_sha256") or "").lower()):
+        _raise_api_error(status.HTTP_409_CONFLICT, "GPX_FILE_HASH_MISMATCH", "api.error.gpx_file_hash_mismatch")
+    points, waypoints = _parse_gpx_bytes(content)
+    return {
+        **meta,
+        "geometry": [{"lat": lat, "lon": lon, "index": index} for index, (lat, lon) in enumerate(points)],
+        "waypoints": waypoints,
+    }
+
+
+@app.post("/api/admin/competitions/gpx-tracks/edit")
+async def admin_edit_gpx_track(
+    req: AdminGpxEditRequest,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _require_google_session_user(request, x_user_id)
+    meta = await _get_admin_gpx_meta(req.gpx_track_id, user_id)
+    if not hmac.compare_digest(str(meta.get("file_sha256") or "").lower(), req.expected_file_sha256.strip().lower()):
+        _raise_api_error(status.HTTP_409_CONFLICT, "GPX_TRACK_CHANGED", "admin.gpx.concurrent_change_msg")
+    path = _gpx_storage_path(str(meta.get("storage_rel_path") or ""))
+    if not path.is_file():
+        _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_FILE_NOT_FOUND", "api.error.gpx_file_not_found")
+    points, waypoints = _parse_gpx_bytes(path.read_bytes())
+    if req.end_index <= req.start_index or req.end_index >= len(points):
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "INVALID_GPX_EDIT_INTERVAL", "admin.gpx.invalid_edit_interval_msg")
+    if len(req.replacement_points) > 10000:
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "GPX_EDIT_TOO_MANY_POINTS", "admin.gpx.too_many_edit_points_msg")
+    for waypoint in waypoints:
+        waypoint_point = (float(waypoint["latitude"]), float(waypoint["longitude"]))
+        nearest_index = min(range(len(points)), key=lambda index: _haversine_m(points[index], waypoint_point))
+        if req.start_index < nearest_index < req.end_index:
+            _raise_api_error(status.HTTP_400_BAD_REQUEST, "GPX_EDIT_CROSSES_CHECKPOINT", "admin.gpx.edit_crosses_checkpoint_msg")
+    replacement = [(point.lat, point.lon) for point in req.replacement_points]
+    replacement = [points[req.start_index], *replacement, points[req.end_index]]
+    edited_points = points[:req.start_index] + replacement + points[req.end_index + 1:]
+    save_mode = req.save_mode.strip().upper()
+    if save_mode not in ("NEW", "UPDATE"):
+        _raise_api_error(status.HTTP_400_BAD_REQUEST, "INVALID_GPX_SAVE_MODE", "admin.gpx.invalid_save_mode_msg")
+    checkpoint_order = meta.get("checkpoint_order_json")
+    if isinstance(checkpoint_order, str):
+        try:
+            checkpoint_order = json.loads(checkpoint_order)
+        except ValueError:
+            checkpoint_order = []
+    waypoint_by_id = {int(item["checkpoint_id"]): item for item in waypoints if isinstance(item.get("checkpoint_id"), int)}
+    checkpoints = [waypoint_by_id[item] for item in checkpoint_order or [] if item in waypoint_by_id]
+    if len(checkpoints) < 2:
+        checkpoints = waypoints
+    return await _register_gpx_file(
+        competition_id=int(meta["competition_id"]),
+        display_name=req.display_name,
+        checkpoints=checkpoints,
+        points=edited_points,
+        user_id=user_id,
+        save_mode=save_mode,
+        gpx_track_id=req.gpx_track_id,
+        expected_file_sha256=req.expected_file_sha256,
+    )
+
+
+@app.get("/api/admin/competitions/gpx-tracks/{gpx_track_id}/download")
+async def admin_download_gpx_track(
+    gpx_track_id: int,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> FileResponse:
+    user_id = _require_google_session_user(request, x_user_id)
+    return _stored_gpx_response(await _get_admin_gpx_meta(gpx_track_id, user_id))
+
+
+@app.post("/api/admin/competitions/gpx-tracks/participant-download")
+async def admin_set_gpx_participant_download(
+    req: AdminGpxDownloadUpdateRequest,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> dict[str, bool]:
+    user_id = _require_google_session_user(request, x_user_id)
+    await _post_to_ords("admin/gpx-tracks", {
+        "action": "SET_PARTICIPANT_DOWNLOAD",
+        "gpx_track_id": req.gpx_track_id,
+        "enabled": "Y" if req.enabled else "N",
+        "user_id": user_id,
+    })
+    return {"ok": True}
+
+
+@app.post("/api/admin/competitions/gpx-tracks/delete")
+async def admin_delete_gpx_track(
+    req: AdminGpxDeleteRequest,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> dict[str, bool]:
+    user_id = _require_google_session_user(request, x_user_id)
+    await _post_to_ords("admin/gpx-tracks", {
+        "action": "DELETE",
+        "gpx_track_id": req.gpx_track_id,
+        "user_id": user_id,
+    })
+    return {"ok": True}
+
+
+@app.get("/api/competitor/gpx-tracks")
+async def competitor_gpx_tracks(
+    competition_id: int,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_id(request, None, x_user_id)
+    data = await _get_from_ords("competitor/gpx-tracks", {"competition_id": competition_id, "user_id": user_id})
+    items = data.get("items") if isinstance(data, dict) else []
+    return {"competition_id": competition_id, "items": items if isinstance(items, list) else []}
+
+
+@app.get("/api/competitor/gpx-tracks/{gpx_track_id}/download")
+async def competitor_download_gpx_track(
+    gpx_track_id: int,
+    request: Request,
+    x_user_id: int | None = Header(default=None),
+) -> FileResponse:
+    user_id = _resolve_user_id(request, None, x_user_id)
+    meta = await _get_from_ords("competitor/gpx-tracks", {"gpx_track_id": gpx_track_id, "user_id": user_id})
+    if not isinstance(meta, dict) or not isinstance(meta.get("gpx_track_id"), int):
+        _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_TRACK_NOT_FOUND", "api.error.gpx_track_not_found")
+    return _stored_gpx_response(meta)
 
 
 @app.get("/api/admin/questions-overview", response_model=AdminQuestionsOverviewResponse)

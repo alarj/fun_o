@@ -818,3 +818,22 @@ button:disabled { opacity: 0.5; }
 .ansPicked { font-weight: 700; }
 .okI { color:#198754; font-weight:800; margin-right:6px; }
 .noI { color:#d93025; font-weight:800; margin-right:6px; }
+.competitorGpxCard h2 { margin: 0 0 10px; font-size: 22px; }
+.competitorGpxList { display: grid; gap: 8px; }
+.competitorGpxItem { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border: 1px solid #dfe8df; border-radius: 8px; }
+.competitorGpxItemName { min-width: 0; overflow-wrap: anywhere; }
+.competitorGpxDownload {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  flex: 0 0 auto;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.competitorGpxDownload:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }

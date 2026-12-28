@@ -1195,6 +1195,38 @@ body.admin-booting .wrap {
       to { transform: rotate(360deg); }
     }
     .dialog-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 12px; }
+    .gpx-manager-dialog,
+    .gpx-sequence-dialog { width: min(720px, 96vw); max-width: 96vw; }
+    .gpx-manager-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+    .gpx-download-toggle { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+    .gpx-download-toggle input { width: auto; }
+    .gpx-edit-panel, .gpx-edit-fields, .gpx-edit-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .gpx-edit-fields { flex: 1 1 340px; min-width: 0; }
+    .gpx-edit-handle {
+      box-sizing: border-box;
+      border: 2px solid #fff;
+      border-radius: 3px;
+      background: #198754;
+      box-shadow: 0 0 0 1px #164c38;
+    }
+    .gpx-edit-fields input, .gpx-edit-fields select { flex: 1 1 155px; width: auto; min-width: 0; }
+    #cpOverviewMapDialog.gpx-editing .cp-overview-footer { display: block; }
+    #cpOverviewMapDialog.gpx-editing .cp-overview-footer-center,
+    #cpOverviewMapDialog.gpx-editing .cp-overview-route-actions,
+    #cpOverviewMapDialog.gpx-editing #cpOverviewLabelsToggleBtn,
+    #cpOverviewMapDialog.gpx-editing #cpOverviewGpxBtn { display: none; }
+    #cpOverviewMapDialog.fullscreen.gpx-editing #cpOverviewMap { min-height: 160px; }
+    .gpx-checkpoint-order-list { margin: 8px 0; padding: 0; list-style: none; max-height: 52vh; overflow: auto; }
+    .gpx-checkpoint-order-item { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; margin: 5px 0; padding: 9px 10px; border: 1px solid #c8d8db; border-radius: 7px; background: #fff; }
+    .gpx-checkpoint-order-item[draggable="true"] { cursor: grab; }
+    .gpx-checkpoint-order-item.dragging { opacity: .45; }
+    .gpx-checkpoint-order-handle { color: #64777b; font-size: 18px; }
+    .gpx-checkpoint-order-item input { width: auto; }
     .dialog-right { display: flex; gap: 8px; }
     .yn-switch-wrap { display: flex; align-items: center; gap: 10px; }
     .yn-inline { display: flex; align-items: center; gap: 8px; margin-right: 14px; }

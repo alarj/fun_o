@@ -193,3 +193,11 @@ Viited:
 3. FastAPI valideerib autentimise/sessiooni ja kutsub ORDS endpointid.
 4. ORDS handlerid käivitavad DB pakette või päringuid.
 5. DB tagastab tulemuse, mis liigub ORDS -> FastAPI -> frontend.
+
+## GPX-raja komponentide vastutus
+
+- Admini frontend valib KP järjekorra, kuvab korraga ühe GPX-raja ning saadab käsitsi muudetava lõigu piirid ja asenduspunktid FastAPI-le.
+- FastAPI kontrollib sessiooni ja järjekorda, kutsub algse geomeetria jaoks BRouterit, koostab GPX 1.1 faili ning haldab `/app/storage/gpx` failikataloogi.
+- Hostis on sama kataloog bind-mountitud vaikimisi asukohta `/srv/fun-o/gpx`; see ei asu Git-tööpuus.
+- ORDS ei vahenda GPX-geomeetriat. ORDS kutsub `pkg_gpx_tracks` paketti ainult metaandmete, õiguste, soft-delete'i ja osalejale allalaadimise loa haldamiseks.
+- Oracle hoiab GPX-kirje metaandmeid tabelis `competition_gpx_tracks`; faili sisu ja tuhanded rajapunktid jäävad failisüsteemi.

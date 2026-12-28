@@ -214,6 +214,37 @@ function setActiveCompetitionFromSession(sessionData) {
   };
 }
 
+async function loadCompetitorGpxTracks() {
+  const card = el("competitionGpxCard");
+  const list = el("competitionGpxList");
+  if (!state.selectedCompetitionId) {
+    card.style.display = "none";
+    list.innerHTML = "";
+    return;
+  }
+  try {
+    const response = await apiGet(`/api/competitor/gpx-tracks?competition_id=${state.selectedCompetitionId}`);
+    const items = response.ok && Array.isArray(response.data?.items) ? response.data.items : [];
+    if (!items.length) {
+      card.style.display = "none";
+      list.innerHTML = "";
+      return;
+    }
+    list.innerHTML = items.map((item) => {
+      const km = item.route_length_m == null ? null : formatCompetitionRouteDistanceKm(item.route_length_m);
+      const name = (item.display_name || "") + (km == null ? "" : ` (${km} km)`);
+      return `<div class="competitorGpxItem">
+      <span class="competitorGpxItemName">${esc(name)}</span>
+      <a class="competitorGpxDownload" href="/api/competitor/gpx-tracks/${Number(item.gpx_track_id)}/download">${esc(tr("competitor.gpx.download_btn"))}</a>
+    </div>`;
+    }).join("");
+    card.style.display = "block";
+  } catch {
+    card.style.display = "none";
+    list.innerHTML = "";
+  }
+}
+
 let competitorSessionEndedHandled = false;
 
 function handleCompetitorSessionEnded() {
@@ -353,6 +384,7 @@ async function loadSessionState() {
     setActiveCompetitionFromSession(null);
     el("mainCard").style.display = "none";
     el("competitionRouteCard").style.display = "none";
+    el("competitionGpxCard").style.display = "none";
     el("answerCard").style.display = "none";
     el("myResultsCard").style.display = "none";
     renderCompetitionRouteSummary();
@@ -371,6 +403,7 @@ async function loadSessionState() {
   try {
     await applyCheckpointLoadingMode();
     await ensureProgressLoaded(true);
+    await loadCompetitorGpxTracks();
   } catch {
     setMsg("answerMsg", tr("competitor.msg.competition_data_load_failed"), false);
   }
@@ -1069,6 +1102,7 @@ async function init() {
   el("langSelect").addEventListener("change", async (e) => {
     await refreshQuestionsOnLanguageChange(e.target.value);
     renderProgressBox();
+    await loadCompetitorGpxTracks();
   });
   el("joinLangSelect").addEventListener("change", async (e) => {
     await refreshQuestionsOnLanguageChange(e.target.value);
