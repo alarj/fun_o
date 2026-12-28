@@ -10,7 +10,7 @@ create table competition_gpx_tracks (
   storage_rel_path varchar2(1000) not null,
   checkpoint_order_json clob not null,
   route_length_m number not null,
-  participant_download_enabled char(1) default 'N' not null,
+  participant_download_enabled varchar2(1) default 'N' not null,
   file_sha256 varchar2(64) not null,
   start_date date default cast((systimestamp at time zone 'UTC') as date) not null,
   end_date date,

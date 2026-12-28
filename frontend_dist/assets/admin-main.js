@@ -2643,7 +2643,7 @@ byId("gpxSequenceCancelBtn").onclick = () => {
   byId("gpxSequenceDialog").close();
   refreshCheckpointOverviewRouteDisplay();
 };
-byId("gpxSequenceSaveBtn").onclick = () => generateAdminGpxTrack();
+byId("gpxSequenceSaveBtn").onclick = () => { void generateAdminGpxTrack(); };
 byId("gpxSequenceReverseBtn").onclick = reverseGpxSequence;
 byId("gpxCheckpointOrderList").addEventListener("change", (event) => {
   const checkbox = event.target.closest("input[data-gpx-include]");
@@ -2721,7 +2721,7 @@ byId("gpxEditClearBtn").onclick = () => {
   gpxEditState.replacementPoints = [];
   updateGpxEditMessage();
 };
-byId("gpxEditSaveBtn").onclick = () => saveGpxGeometryEdit();
+byId("gpxEditSaveBtn").onclick = () => { void saveGpxGeometryEdit(); };
 byId("gpxEditCancelBtn").onclick = () => {
   resetGpxEditState();
   showMsg("cpOverviewRouteMsg", false, "");

@@ -286,7 +286,7 @@ create or replace package body pkg_gpx_tracks as
   ) is
     l_now_utc_date date;
     l_competition_id number;
-    l_enabled char(1);
+    l_enabled varchar2(1);
   begin
     l_now_utc_date := cast((systimestamp at time zone 'UTC') as date);
     select competition_id into l_competition_id
