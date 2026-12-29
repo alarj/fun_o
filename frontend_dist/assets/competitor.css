@@ -819,12 +819,13 @@ button:disabled { opacity: 0.5; }
 .okI { color:#198754; font-weight:800; margin-right:6px; }
 .noI { color:#d93025; font-weight:800; margin-right:6px; }
 #competitionGpxResult {
-  width: calc(100% - 32px);
+  width: fit-content;
+  max-width: min(560px, calc(100% - 32px));
   border: 0;
   color: var(--ink);
 }
 #competitionGpxResult::backdrop { background: rgba(0, 0, 0, 0.5); }
-#competitionGpxMsg { margin: 0 0 12px; }
+#competitionGpxMsg { margin: 0 0 12px; overflow-wrap: anywhere; }
 
 .competitorGpxItem {
   display: grid;
