@@ -1086,5 +1086,6 @@ Ordering:
 - Initial geometry is requested from `GPX_ROUTER_URL` with `GPX_ROUTER_PROFILE`. Only checkpoint coordinates are sent to the external router.
 - The current `competition_routes` snapshot is authoritative for the eligible checkpoint set and initial order. A stale snapshot blocks GPX generation.
 - Admin file writes are atomic. Updating an existing track writes a new UUID file first and changes metadata only after the new file is complete.
+- Admin and competitor GPX downloads share a lazy in-process cache with a 2 MiB byte limit and a fixed 72-hour TTL from each load. The cache uses the track ID, storage path and file hash as its key, evicts the least recently used files when full, and serves oversized files from storage. Authorization is checked on every request.
 - Download and geometry reads verify the stored SHA-256 hash. Participant download additionally requires both an active participation and `participant_download_enabled='Y'`.
 - Deleting a track is a database soft delete. Its physical GPX file is intentionally retained until a separate cleanup policy is introduced.

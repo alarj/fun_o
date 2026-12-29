@@ -16,6 +16,7 @@ const state = {
     error: null,
   },
   mapItems: [],
+  gpxTracks: [],
   mapRoute: null,
   mapDeclination: 0,
   mapDeclinationUpdatedAt: null,
@@ -207,6 +208,11 @@ function applyUiTranslations() {
   el("compMapInfoBtn").title = tr("competitor.map.info_btn");
   el("compMapLayerBtn").title = tr("competitor.map.layer_btn");
   el("compMapCloseBtn").title = tr("competitor.common.close_btn");
+  const mapGpxButton = el("compMapGpxBtn");
+  mapGpxButton.title = tr("competitor.map.gpx_btn");
+  mapGpxButton.setAttribute("aria-label", mapGpxButton.title);
+  el("compMapGpxTitle").textContent = tr("competitor.map.gpx_title");
+  el("compMapGpxCloseBtn").textContent = tr("competitor.map.gpx_close_btn");
   el("compMapLayerTitle").textContent = tr("competitor.map.layer_title");
   el("compMapLayerCloseBtn").textContent = tr("competitor.common.close_btn");
   el("mapQuestionTitle").textContent = tr("competitor.map.question_modal.title");

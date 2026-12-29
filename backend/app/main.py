@@ -12,14 +12,19 @@ import secrets
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from collections import OrderedDict
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from PIL import Image
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -2057,19 +2062,69 @@ async def _get_admin_gpx_meta(gpx_track_id: int, user_id: int) -> dict[str, Any]
     return data
 
 
-def _stored_gpx_response(meta: dict[str, Any]) -> FileResponse:
-    path = _gpx_storage_path(str(meta.get("storage_rel_path") or ""))
-    if not path.is_file():
-        _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_FILE_NOT_FOUND", "api.error.gpx_file_not_found")
+GPX_CACHE_MAX_BYTES = 2 * 1024 * 1024
+GPX_CACHE_TTL_SECONDS = 72 * 60 * 60
+GPX_MEDIA_TYPE = "application/gpx+xml"
+gpx_file_cache: OrderedDict[tuple[int, str, str], tuple[float, bytes]] = OrderedDict()
+gpx_file_cache_bytes = 0
+gpx_file_cache_lock = Lock()
+
+
+def _load_gpx_download(meta: dict[str, Any]) -> bytes | Path:
+    global gpx_file_cache_bytes
+
+    storage_rel_path = str(meta.get("storage_rel_path") or "")
     expected_hash = str(meta.get("file_sha256") or "").lower()
-    actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-    if not hmac.compare_digest(actual_hash, expected_hash):
-        _raise_api_error(status.HTTP_409_CONFLICT, "GPX_FILE_HASH_MISMATCH", "api.error.gpx_file_hash_mismatch")
+    key = (meta["gpx_track_id"], storage_rel_path, expected_hash)
+    with gpx_file_cache_lock:
+        now = monotonic()
+        expired_keys = [entry_key for entry_key, (expires_at, _) in gpx_file_cache.items() if expires_at <= now]
+        for expired_key in expired_keys:
+            _, content = gpx_file_cache.pop(expired_key)
+            gpx_file_cache_bytes -= len(content)
+
+        if key in gpx_file_cache:
+            gpx_file_cache.move_to_end(key)
+            return gpx_file_cache[key][1]
+
+        path = _gpx_storage_path(storage_rel_path)
+        try:
+            with path.open("rb") as handle:
+                content = handle.read(GPX_CACHE_MAX_BYTES + 1)
+                digest = hashlib.sha256(content)
+                if len(content) > GPX_CACHE_MAX_BYTES:
+                    hashlib.file_digest(handle, lambda: digest)
+                actual_hash = digest.hexdigest()
+        except (FileNotFoundError, IsADirectoryError):
+            _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_FILE_NOT_FOUND", "api.error.gpx_file_not_found")
+
+        if not hmac.compare_digest(actual_hash, expected_hash):
+            _raise_api_error(status.HTTP_409_CONFLICT, "GPX_FILE_HASH_MISMATCH", "api.error.gpx_file_hash_mismatch")
+        if len(content) > GPX_CACHE_MAX_BYTES:
+            return path
+        if content:
+            while gpx_file_cache_bytes + len(content) > GPX_CACHE_MAX_BYTES:
+                _, (_, oldest_content) = gpx_file_cache.popitem(last=False)
+                gpx_file_cache_bytes -= len(oldest_content)
+            gpx_file_cache[key] = (monotonic() + GPX_CACHE_TTL_SECONDS, content)
+            gpx_file_cache_bytes += len(content)
+        return content
+
+
+def _stored_gpx_response(meta: dict[str, Any]) -> Response:
     filename = meta.get("download_filename")
     if not filename:
         logger.error("Missing GPX download filename for track %s", meta.get("gpx_track_id"))
         _raise_api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "GPX_DOWNLOAD_FILENAME_MISSING", API_ERROR_INVALID_ORDS_RESPONSE)
-    return FileResponse(path, media_type="application/gpx+xml", filename=filename)
+    content = _load_gpx_download(meta)
+    if isinstance(content, Path):
+        return FileResponse(content, media_type=GPX_MEDIA_TYPE, filename=filename)
+    encoded_filename = quote(filename)
+    disposition = (
+        f"attachment; filename*=utf-8''{encoded_filename}"
+        if encoded_filename != filename else f'attachment; filename="{filename}"'
+    )
+    return Response(content, media_type=GPX_MEDIA_TYPE, headers={"Content-Disposition": disposition})
 
 
 async def _verify_google_id_token(id_token: str) -> dict[str, Any]:
@@ -5529,9 +5584,10 @@ async def admin_download_gpx_track(
     gpx_track_id: int,
     request: Request,
     x_user_id: int | None = Header(default=None),
-) -> FileResponse:
+) -> Response:
     user_id = _require_google_session_user(request, x_user_id)
-    return _stored_gpx_response(await _get_admin_gpx_meta(gpx_track_id, user_id))
+    meta = await _get_admin_gpx_meta(gpx_track_id, user_id)
+    return await run_in_threadpool(_stored_gpx_response, meta)
 
 
 @app.post("/api/admin/competitions/gpx-tracks/participant-download")
@@ -5582,12 +5638,12 @@ async def competitor_download_gpx_track(
     gpx_track_id: int,
     request: Request,
     x_user_id: int | None = Header(default=None),
-) -> FileResponse:
+) -> Response:
     user_id = _resolve_user_id(request, None, x_user_id)
     meta = await _get_from_ords("competitor/gpx-tracks", {"gpx_track_id": gpx_track_id, "user_id": user_id})
     if not isinstance(meta, dict) or not isinstance(meta.get("gpx_track_id"), int):
         _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_TRACK_NOT_FOUND", "api.error.gpx_track_not_found")
-    return _stored_gpx_response(meta)
+    return await run_in_threadpool(_stored_gpx_response, meta)
 
 
 @app.get("/api/admin/questions-overview", response_model=AdminQuestionsOverviewResponse)

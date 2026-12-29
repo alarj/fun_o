@@ -187,6 +187,10 @@ async function openMyAnswerDetail(submissionId) {
 }
 
 function setActiveCompetitionFromSession(sessionData) {
+  const competitionId = Number(sessionData?.participant?.competition_id || 0) || null;
+  if (state.selectedCompetitionId !== competitionId) {
+    setCompetitorMapGpxTracks([]);
+  }
   if (!sessionData || !sessionData.participant) {
     state.activeCompetition = null;
     state.selectedCompetitionId = null;
@@ -195,7 +199,7 @@ function setActiveCompetitionFromSession(sessionData) {
   }
   const p = sessionData.participant;
   state.userId = Number(sessionData.user_id || 0) || null;
-  state.selectedCompetitionId = Number(p.competition_id || 0) || null;
+  state.selectedCompetitionId = competitionId;
   state.mapRoute = normalizeCompetitionRouteSnapshot(p.route);
   state.activeCompetition = {
     competition_id: state.selectedCompetitionId,
@@ -217,15 +221,19 @@ function setActiveCompetitionFromSession(sessionData) {
 async function loadCompetitorGpxTracks() {
   const card = el("competitionGpxCard");
   const list = el("competitionGpxList");
-  if (!state.selectedCompetitionId) {
+  const competitionId = state.selectedCompetitionId;
+  if (!competitionId) {
+    setCompetitorMapGpxTracks([]);
     card.style.display = "none";
     list.innerHTML = "";
     return;
   }
   try {
-    const response = await apiGet(`/api/competitor/gpx-tracks?competition_id=${state.selectedCompetitionId}`);
+    const response = await apiGet(`/api/competitor/gpx-tracks?competition_id=${competitionId}`);
+    if (state.selectedCompetitionId !== competitionId) return;
     const items = response.ok && Array.isArray(response.data?.items) ? response.data.items : [];
     if (!items.length) {
+      setCompetitorMapGpxTracks([]);
       card.style.display = "none";
       list.innerHTML = "";
       return;
@@ -234,6 +242,8 @@ async function loadCompetitorGpxTracks() {
       const km = item.route_length_m == null ? null : formatCompetitionRouteDistanceKm(item.route_length_m);
       const name = item.display_name || "";
       return {
+        id: Number(item.gpx_track_id),
+        name,
         label: name + (km == null ? "" : ` (${km} km)`),
         path: `/api/competitor/gpx-tracks/${Number(item.gpx_track_id)}/download`,
       };
@@ -253,8 +263,11 @@ async function loadCompetitorGpxTracks() {
     };
     select?.addEventListener("change", updateDownload);
     updateDownload();
+    setCompetitorMapGpxTracks(tracks);
     card.style.display = "block";
   } catch {
+    if (state.selectedCompetitionId !== competitionId) return;
+    setCompetitorMapGpxTracks([]);
     card.style.display = "none";
     list.innerHTML = "";
   }
@@ -1086,6 +1099,15 @@ async function init() {
       saveCompMapView();
     }
     el("compMapLayerBackdrop").style.display = "none";
+  });
+  el("compMapGpxBtn").addEventListener("click", toggleCompMapGpx);
+  el("compMapGpxCloseBtn").addEventListener("click", closeCompMapGpxPicker);
+  el("compMapGpxBackdrop").addEventListener("click", (event) => {
+    if (event.target === el("compMapGpxBackdrop")) closeCompMapGpxPicker();
+  });
+  el("compMapGpxList").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-gpx-track-id]");
+    if (button) void showCompMapGpxTrack(Number(button.dataset.gpxTrackId));
   });
   el("compMapFollowBtn").addEventListener("click", () => {
     mapFollowUser = !mapFollowUser;
