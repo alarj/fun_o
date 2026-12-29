@@ -275,11 +275,11 @@ async function downloadNativeGpx(button) {
   if (gpxDownloadInProgress) return;
   gpxDownloadInProgress = true;
   button.disabled = true;
-  setMsg("competitionGpxMsg", "", false);
+  setMsg("competitionGpxMsg", tr("competitor.gpx.saving_msg"), true);
   try {
     const response = await apiRequest(resolveAppApiUrl(button.dataset.gpxPath), { method: "GET" }, { responseBlob: true });
     if (!response.ok) {
-      if (!response.sessionEnded) setMsg("competitionGpxMsg", response.userMessage, false);
+      setMsg("competitionGpxMsg", response.sessionEnded ? "" : response.userMessage, false);
       return;
     }
     if (response.data.type.split(";")[0] !== "application/gpx+xml" || !response.data.size) {
@@ -296,6 +296,7 @@ async function downloadNativeGpx(button) {
       fileName: name.replace(/\.gpx$/i, "") + ".gpx",
       data: encoded,
     });
+    setMsg("competitionGpxMsg", tr("competitor.gpx.saved_msg"), true);
   } catch {
     setMsg("competitionGpxMsg", tr("competitor.gpx.download_failed_msg"), false);
   } finally {
