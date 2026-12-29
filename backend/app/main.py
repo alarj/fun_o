@@ -210,6 +210,7 @@ if settings.cors_allowed_origins:
         allow_credentials=True,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
 
@@ -2064,7 +2065,10 @@ def _stored_gpx_response(meta: dict[str, Any]) -> FileResponse:
     actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     if not hmac.compare_digest(actual_hash, expected_hash):
         _raise_api_error(status.HTTP_409_CONFLICT, "GPX_FILE_HASH_MISMATCH", "api.error.gpx_file_hash_mismatch")
-    filename = re.sub(r"[\\/\r\n]+", "_", str(meta.get("display_name") or "track").strip()) + ".gpx"
+    filename = meta.get("download_filename")
+    if not filename:
+        logger.error("Missing GPX download filename for track %s", meta.get("gpx_track_id"))
+        _raise_api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "GPX_DOWNLOAD_FILENAME_MISSING", API_ERROR_INVALID_ORDS_RESPONSE)
     return FileResponse(path, media_type="application/gpx+xml", filename=filename)
 
 

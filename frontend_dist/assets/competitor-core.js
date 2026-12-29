@@ -154,6 +154,7 @@ function applyUiTranslations() {
   const gpxHeading = document.createElement("h2");
   gpxHeading.textContent = tr("competitor.gpx.heading");
   el("competitionGpxHeading").replaceChildren(gpxHeading);
+  el("competitionGpxCloseBtn").textContent = tr("competitor.gpx.result_close_btn");
   el("checkpointSelectLabel").textContent = tr("competitor.main.select_open_cp_label");
   el("textAnswer").placeholder = tr("competitor.answer.text_placeholder");
   el("textSubmitBtn").textContent = tr("competitor.answer.submit_btn");
@@ -295,13 +296,14 @@ function getCookie(name) {
 function refreshCompetitorBusyText() {
   const textEl = el("competitorBusyText");
   if (!textEl) return;
-  textEl.textContent = tr(competitorBusyKey);
+  textEl.hidden = competitorBusyKey === "";
+  textEl.textContent = competitorBusyKey ? tr(competitorBusyKey) : "";
 }
 
 function showCompetitorBusy(key) {
   competitorBusyDepth += 1;
-  competitorBusyKeys.push(String(key || "competitor.map.open_loading_msg"));
-  competitorBusyKey = competitorBusyKeys[competitorBusyKeys.length - 1] || "competitor.map.open_loading_msg";
+  competitorBusyKeys.push(String(key ?? "competitor.map.open_loading_msg"));
+  competitorBusyKey = competitorBusyKeys[competitorBusyKeys.length - 1] ?? "competitor.map.open_loading_msg";
   refreshCompetitorBusyText();
   const backdrop = el("competitorBusyBackdrop");
   if (backdrop) backdrop.style.display = "flex";
@@ -311,7 +313,7 @@ function hideCompetitorBusy() {
   competitorBusyDepth = Math.max(0, competitorBusyDepth - 1);
   if (competitorBusyKeys.length) competitorBusyKeys.pop();
   if (competitorBusyDepth > 0) {
-    competitorBusyKey = competitorBusyKeys[competitorBusyKeys.length - 1] || "competitor.map.open_loading_msg";
+    competitorBusyKey = competitorBusyKeys[competitorBusyKeys.length - 1] ?? "competitor.map.open_loading_msg";
     refreshCompetitorBusyText();
     return;
   }
@@ -487,7 +489,7 @@ async function apiRequest(url, init, options = {}) {
       };
     }
     if (r.ok && options.responseBlob) {
-      return { ok: true, status: r.status, data: await r.blob() };
+      return { ok: true, status: r.status, data: await r.blob(), headers: r.headers };
     }
     const data = await r.json().catch(() => ({}));
     const retryAfterSeconds = parseRetryAfterSeconds(r.headers.get("Retry-After"));

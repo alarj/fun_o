@@ -35,6 +35,8 @@ Nimi salvestatakse andmebaasi ja seda kasutatakse:
 - GPX-i `metadata/name` väärtusena;
 - GPX-i `trk/name` väärtusena.
 
+Salvestamisel koostab Oracle raja nimest `download_filename` väärtuse, mida FastAPI kasutab allalaadimisvastuse `Content-Disposition` päises. Brauser ja Androidi äpp kasutavad sama nime. Failinimes säilivad tähed, numbrid, tavaline tühik, sidekriips ja alakriips. Muud märgid asendatakse tühikuga, järjestikused tühikud koondatakse ja otstest eemaldatakse. Tühjaks jääva nime korral kasutatakse `rada.gpx`. Koos `.gpx` laiendiga on nimi kuni 255 baiti.
+
 Aktiivse GPX-i nimi peab olema ühe võistluse piires unikaalne. See on vajalik, et GPX-faile saaks admini ja võistleja valikutes üheselt eristada. Soft-delete'itud GPX-i nimi ei takista sama nimega uue aktiivse GPX-i loomist.
 
 ### 3.2. GPX-failid ei kuulu Git-reposse
@@ -64,6 +66,7 @@ GPX-kirje peab sisaldama vähemalt:
 - GPX-i primaarvõtit;
 - `competition_id` väärtust;
 - admini määratud nime;
+- allalaadimise failinime koos `.gpx` laiendiga;
 - suhtelist storage'i failiteed;
 - GPX-i koostamisel kasutatud kontrollpunktide järjestust JSON-ina;
 - track'i tegelikku pikkust;
@@ -442,13 +445,30 @@ Praeguse disaini osa ei ole:
 - Rakendus ei paigalda ise Oracle'i skeemi, pakette ega ORDS handlereid. SQL-failid valmistatakse ette ning paigaldatakse eraldi SQL Developeri kaudu.
 - Uusi tõlkeid ei lisata migratsiooni- ega seed-faili. Vajalikud `INSERT` laused antakse paigaldajale eraldi.
 
-Värskes keskkonnas loob tabeli `competition_gpx_tracks`, selle sequence'i ja indeksid `db/oracle/schema/04_app_schema_ddl.sql` kasutajana `FUNO_APP`. Olemasolevas keskkonnas, kus GPX-tabel on juba loodud, alusta paketist.
+Värskes keskkonnas loob tabeli `competition_gpx_tracks`, selle sequence'i ja indeksid `db/oracle/schema/04_app_schema_ddl.sql` kasutajana `FUNO_APP`.
 
-Kui GPX-tabel on olemas, on GPX-i käsitsi paigaldusjärjekord järgmine:
+Olemasolevas keskkonnas käivita järgmised sammud SQL Developeris kasutajana `FUNO_APP`.
 
-1. `db/oracle/api/06_gpx_tracks.sql` kasutajana `FUNO_APP`;
-2. `db/oracle/security/18_grant_gpx_tracks.sql` kasutajana `FUNO_APP`;
-3. uuendatud `db/oracle/ords/07_ords_handlers.sql` kasutajana `FUNO_API`.
+1. Kui veerg `download_filename` puudub, lisa see.
+
+   ```sql
+   alter table competition_gpx_tracks
+     add (download_filename varchar2(255 byte));
+   ```
+
+2. Käivita `db/oracle/api/06_gpx_tracks.sql` käsuga **Run Script (F5)** ja veendu, et paketi spetsifikatsioon ja keha kompileerusid veatult.
+3. Täida puuduvad failinimed ja lisa `NOT NULL`, kui veerg lubab veel tühje väärtusi.
+
+   ```sql
+   update competition_gpx_tracks
+      set download_filename = pkg_gpx_tracks.make_download_filename(display_name)
+    where download_filename is null;
+
+   alter table competition_gpx_tracks
+     modify (download_filename not null);
+   ```
+
+Värskes keskkonnas käivita pärast paketi paigaldamist `db/oracle/security/18_grant_gpx_tracks.sql` kasutajana `FUNO_APP` ja `db/oracle/ords/07_ords_handlers.sql` kasutajana `FUNO_API`.
 
 ## 17. Hiljem täpsustatavad detailid
 

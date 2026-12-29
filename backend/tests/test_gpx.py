@@ -1,4 +1,7 @@
+import hashlib
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -10,6 +13,7 @@ from app.main import (
     _inject_exact_checkpoint_points,
     _parse_gpx_bytes,
     _route_gpx_with_brouter,
+    _stored_gpx_response,
 )
 
 
@@ -31,6 +35,22 @@ class GpxHelpersTest(unittest.TestCase):
         self.assertEqual([10, 20, 30], [item["checkpoint_id"] for item in waypoints])
         self.assertEqual("Vahe Ö", waypoints[1]["title"])
         self.assertGreater(_gpx_route_length_m(parsed_points), 0)
+
+    def test_download_uses_stored_filename(self) -> None:
+        content = b"<gpx/>"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "opaque.gpx"
+            path.write_bytes(content)
+            with patch("app.main._gpx_storage_path", return_value=path):
+                response = _stored_gpx_response({
+                    "display_name": "Raja kuvatav nimi",
+                    "download_filename": "Pärdi rada.gpx",
+                    "storage_rel_path": "381/opaque.gpx",
+                    "file_sha256": hashlib.sha256(content).hexdigest(),
+                })
+
+        self.assertEqual(response.path, path)
+        self.assertEqual(response.headers["content-disposition"], "attachment; filename*=utf-8''P%C3%A4rdi%20rada.gpx")
 
     def test_exact_checkpoint_coordinates_are_injected_in_order(self) -> None:
         routed = [
