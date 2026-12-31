@@ -279,6 +279,23 @@
       "participant_default": false
     },
     {
+      "code": "denmark_natur_friluft",
+      "label": "Denmark Natur- og Friluftskort",
+      "url_template": "https://api.dataforsyningen.dk/wms/natur_friluftskort?token=qxlcIJAHdyGJXAAoDKXLOVMIJGceAZdeYeLOILKKmOCPhtWQtxUrztDfhgMzMYls",
+      "attribution": "&copy; Dataforsyningen / GeoDanmark",
+      "max_zoom": 19,
+      "min_zoom": 6,
+      "tms": false,
+      "layer_type": "wms",
+      "wms_layers": "Natur_Friluft_basis,Stednavne",
+      "wms_format": "image/png",
+      "wms_transparent": false,
+      "wms_version": "1.1.1",
+      "crs": "EPSG:3857",
+      "enabled": true,
+      "participant_default": false
+    },
+    {
       "code": "austria_basemap_standard",
       "label": "Austria basemap.at Standard",
       "url_template": "https://maps.wien.gv.at/basemap/geolandbasemap/normal/google3857/{z}/{y}/{x}.png",
