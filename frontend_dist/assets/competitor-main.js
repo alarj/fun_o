@@ -187,6 +187,10 @@ async function openMyAnswerDetail(submissionId) {
 }
 
 function setActiveCompetitionFromSession(sessionData) {
+  const competitionId = Number(sessionData?.participant?.competition_id || 0) || null;
+  if (state.selectedCompetitionId !== competitionId) {
+    setCompetitorMapGpxTracks([]);
+  }
   if (!sessionData || !sessionData.participant) {
     state.activeCompetition = null;
     state.selectedCompetitionId = null;
@@ -195,7 +199,7 @@ function setActiveCompetitionFromSession(sessionData) {
   }
   const p = sessionData.participant;
   state.userId = Number(sessionData.user_id || 0) || null;
-  state.selectedCompetitionId = Number(p.competition_id || 0) || null;
+  state.selectedCompetitionId = competitionId;
   state.mapRoute = normalizeCompetitionRouteSnapshot(p.route);
   state.activeCompetition = {
     competition_id: state.selectedCompetitionId,
@@ -217,15 +221,19 @@ function setActiveCompetitionFromSession(sessionData) {
 async function loadCompetitorGpxTracks() {
   const card = el("competitionGpxCard");
   const list = el("competitionGpxList");
-  if (!state.selectedCompetitionId) {
+  const competitionId = state.selectedCompetitionId;
+  if (!competitionId) {
+    setCompetitorMapGpxTracks([]);
     card.style.display = "none";
     list.innerHTML = "";
     return;
   }
   try {
-    const response = await apiGet(`/api/competitor/gpx-tracks?competition_id=${state.selectedCompetitionId}`);
+    const response = await apiGet(`/api/competitor/gpx-tracks?competition_id=${competitionId}`);
+    if (state.selectedCompetitionId !== competitionId) return;
     const items = response.ok && Array.isArray(response.data?.items) ? response.data.items : [];
     if (!items.length) {
+      setCompetitorMapGpxTracks([]);
       card.style.display = "none";
       list.innerHTML = "";
       return;
@@ -234,6 +242,7 @@ async function loadCompetitorGpxTracks() {
       const km = item.route_length_m == null ? null : formatCompetitionRouteDistanceKm(item.route_length_m);
       const name = item.display_name || "";
       return {
+        id: Number(item.gpx_track_id),
         name,
         label: name + (km == null ? "" : ` (${km} km)`),
         path: `/api/competitor/gpx-tracks/${Number(item.gpx_track_id)}/download`,
@@ -243,70 +252,92 @@ async function loadCompetitorGpxTracks() {
       ? `<span class="competitorRouteSummary">${esc(tracks[0].label)}</span>`
       : `<select class="competitorGpxSelect competitorRouteSummary" aria-labelledby="competitionGpxHeading">${tracks.map((track, index) =>
         `<option value="${index}">${esc(track.label)}</option>`).join("")}</select>`;
-    const native = globalThis.funoApp?.isNativePlatform();
     const downloadLabel = esc(tr("competitor.gpx.download_btn"));
-    const download = native
-      ? `<button class="competitorGpxDownload" type="button">${downloadLabel}</button>`
-      : `<a class="competitorGpxDownload actionButton">${downloadLabel}</a>`;
+    const download = `<button class="competitorGpxDownload" type="button">${downloadLabel}</button>`;
     list.innerHTML = `<div class="competitorGpxItem">${choice}${download}</div>`;
     const control = list.querySelector(".competitorGpxDownload");
     const select = list.querySelector(".competitorGpxSelect");
     const updateDownload = () => {
       const track = tracks[Number(select?.value ?? 0)];
-      if (native) {
-        control.dataset.gpxPath = track.path;
-        control.dataset.gpxName = track.name;
-      } else {
-        control.href = track.path;
-      }
+      control.dataset.gpxPath = track.path;
     };
     select?.addEventListener("change", updateDownload);
     updateDownload();
+    setCompetitorMapGpxTracks(tracks);
     card.style.display = "block";
   } catch {
+    if (state.selectedCompetitionId !== competitionId) return;
+    setCompetitorMapGpxTracks([]);
     card.style.display = "none";
     list.innerHTML = "";
   }
 }
 
+function gpxDownloadFilename(headers) {
+  const disposition = headers.get("Content-Disposition") || "";
+  const encoded = disposition.match(/;\s*filename\*=utf-8''([^;]+)/i);
+  if (encoded) return decodeURIComponent(encoded[1]);
+  return disposition.match(/;\s*filename="([^"]+)"/i)?.[1];
+}
+
 let gpxDownloadInProgress = false;
 
-async function downloadNativeGpx(button) {
+async function downloadCompetitorGpx(button) {
   if (gpxDownloadInProgress) return;
   gpxDownloadInProgress = true;
   button.disabled = true;
-  setMsg("competitionGpxMsg", "", false);
+  showCompetitorBusy("");
+  let message;
   try {
     const response = await apiRequest(resolveAppApiUrl(button.dataset.gpxPath), { method: "GET" }, { responseBlob: true });
     if (!response.ok) {
-      if (!response.sessionEnded) setMsg("competitionGpxMsg", response.userMessage, false);
+      if (!response.sessionEnded) message = response.userMessage || tr("competitor.gpx.download_failed_msg");
       return;
     }
     if (response.data.type.split(";")[0] !== "application/gpx+xml" || !response.data.size) {
       throw new Error("Invalid GPX download");
     }
-    const encoded = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(",")[1]);
-      reader.onerror = reject;
-      reader.readAsDataURL(response.data);
-    });
-    const name = button.dataset.gpxName.replace(/[\\/\u0000-\u001f]/g, "_").trim();
-    await globalThis.funoApp.getPlugin("FunoApp").saveGpx({
-      fileName: name.replace(/\.gpx$/i, "") + ".gpx",
-      data: encoded,
-    });
+    const fileName = gpxDownloadFilename(response.headers);
+    if (!fileName) throw new Error("Missing GPX download filename");
+
+    if (globalThis.funoApp?.isNativePlatform()) {
+      const encoded = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(response.data);
+      });
+      await globalThis.funoApp.getPlugin("FunoApp").saveGpx({ fileName, data: encoded });
+    } else {
+      const link = document.createElement("a");
+      const url = URL.createObjectURL(response.data);
+      link.href = url;
+      link.download = fileName;
+      try {
+        document.body.append(link);
+        link.click();
+      } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }
+    }
+    message = tr("competitor.gpx.download_complete_msg");
   } catch {
-    setMsg("competitionGpxMsg", tr("competitor.gpx.download_failed_msg"), false);
+    message = tr("competitor.gpx.download_failed_msg");
   } finally {
     gpxDownloadInProgress = false;
     button.disabled = false;
+    hideCompetitorBusy();
+    if (message) {
+      el("competitionGpxMsg").textContent = message;
+      el("competitionGpxResult").showModal();
+    }
   }
 }
 
 el("competitionGpxList").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-gpx-path]");
-  if (button) void downloadNativeGpx(button);
+  if (button) void downloadCompetitorGpx(button);
 });
 
 let competitorSessionEndedHandled = false;
@@ -1068,6 +1099,15 @@ async function init() {
       saveCompMapView();
     }
     el("compMapLayerBackdrop").style.display = "none";
+  });
+  el("compMapGpxBtn").addEventListener("click", toggleCompMapGpx);
+  el("compMapGpxCloseBtn").addEventListener("click", closeCompMapGpxPicker);
+  el("compMapGpxBackdrop").addEventListener("click", (event) => {
+    if (event.target === el("compMapGpxBackdrop")) closeCompMapGpxPicker();
+  });
+  el("compMapGpxList").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-gpx-track-id]");
+    if (button) void showCompMapGpxTrack(Number(button.dataset.gpxTrackId));
   });
   el("compMapFollowBtn").addEventListener("click", () => {
     mapFollowUser = !mapFollowUser;

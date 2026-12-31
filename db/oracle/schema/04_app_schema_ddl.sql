@@ -134,6 +134,7 @@ create table competition_gpx_tracks (
   gpx_track_id number primary key,
   competition_id number not null,
   display_name varchar2(300) not null,
+  download_filename varchar2(255 byte) not null,
   storage_rel_path varchar2(1000) not null,
   checkpoint_order_json clob not null,
   route_length_m number not null,

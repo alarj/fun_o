@@ -2,6 +2,8 @@
 -- Run as FUNO_APP once competition_gpx_tracks exists (created by db/oracle/schema/04_app_schema_ddl.sql on fresh installs).
 
 create or replace package pkg_gpx_tracks as
+  function make_download_filename(p_display_name in varchar2) return varchar2;
+
   procedure list_admin_json(
     p_competition_id in number,
     p_user_id in number,
@@ -62,6 +64,21 @@ end pkg_gpx_tracks;
 /
 
 create or replace package body pkg_gpx_tracks as
+  function make_download_filename(p_display_name in varchar2) return varchar2 is
+    c_extension constant varchar2(4) := '.gpx';
+    c_max_stem_bytes constant pls_integer := 255 - lengthb(c_extension);
+    l_stem varchar2(32767);
+  begin
+    l_stem := regexp_replace(compose(p_display_name), '(\.gpx)+[[:space:]]*$', null, 1, 0, 'i');
+    l_stem := trim(regexp_replace(l_stem, '[^[:alpha:][:digit:]_-]+', ' '));
+
+    while lengthb(l_stem) > c_max_stem_bytes loop
+      l_stem := substrc(l_stem, 1, lengthc(l_stem) - 1);
+    end loop;
+
+    return coalesce(rtrim(l_stem), 'rada') || c_extension;
+  end;
+
   procedure assert_organizer(p_competition_id in number, p_user_id in number) is
     l_now_utc_date date;
     l_count number;
@@ -121,6 +138,7 @@ create or replace package body pkg_gpx_tracks as
              'gpx_track_id' value gt.gpx_track_id,
              'competition_id' value gt.competition_id,
              'display_name' value gt.display_name,
+             'download_filename' value gt.download_filename,
              'storage_rel_path' value gt.storage_rel_path,
              'checkpoint_order_json' value gt.checkpoint_order_json format json,
              'route_length_m' value gt.route_length_m,
@@ -218,11 +236,12 @@ create or replace package body pkg_gpx_tracks as
     end;
     o_gpx_track_id := seq_competition_gpx_tracks.nextval;
     insert into competition_gpx_tracks(
-      gpx_track_id, competition_id, display_name, storage_rel_path,
+      gpx_track_id, competition_id, display_name, download_filename, storage_rel_path,
       checkpoint_order_json, route_length_m, participant_download_enabled,
       file_sha256, start_date, created_by, created_at
     ) values (
-      o_gpx_track_id, p_competition_id, trim(p_display_name), trim(p_storage_rel_path),
+      o_gpx_track_id, p_competition_id, trim(p_display_name),
+      make_download_filename(p_display_name), trim(p_storage_rel_path),
       p_checkpoint_order_json, greatest(0, round(p_route_length_m)), 'N',
       lower(trim(p_file_sha256)), l_now_utc_date, p_created_by, systimestamp
     );
@@ -261,6 +280,7 @@ create or replace package body pkg_gpx_tracks as
     end;
     update competition_gpx_tracks
        set display_name = trim(p_display_name),
+           download_filename = make_download_filename(p_display_name),
            storage_rel_path = trim(p_storage_rel_path),
            checkpoint_order_json = p_checkpoint_order_json,
            route_length_m = greatest(0, round(p_route_length_m)),

@@ -150,6 +150,100 @@ function requiresLestCrs(layer) {
   return String(layer?.crs || "").toUpperCase() === "EPSG:3301";
 }
 
+let compMapGpxLayer = null;
+let compMapGpxTrack = null;
+let compMapGpxRequest = 0;
+
+function renderCompMapGpxTrack() {
+  if (!compMapGpxLayer) return;
+  compMapGpxLayer.clearLayers();
+  if (!compMapGpxTrack) return;
+  const options = { pane: "competitorGpxPane", interactive: false };
+  L.polyline(compMapGpxTrack.segments, { ...options, color: "#fff", weight: 7, opacity: 0.9 }).addTo(compMapGpxLayer);
+  L.polyline(compMapGpxTrack.segments, { ...options, color: "#1769aa", weight: 4, opacity: 0.95 }).addTo(compMapGpxLayer);
+}
+
+function setCompMapGpxTrack(track) {
+  compMapGpxTrack = track;
+  el("compMapGpxBtn").setAttribute("aria-pressed", String(Boolean(track)));
+  renderCompMapGpxTrack();
+}
+
+function setCompetitorMapGpxTracks(tracks) {
+  state.gpxTracks = tracks;
+  el("compMapGpxBtn").classList.toggle("hidden", tracks.length === 0);
+  if (!tracks.some((track) => track.id === compMapGpxTrack?.id)) {
+    setCompMapGpxTrack(null);
+  }
+  if (tracks.length < 2) closeCompMapGpxPicker();
+}
+
+function closeCompMapGpxPicker() {
+  el("compMapGpxBackdrop").style.display = "none";
+}
+
+function toggleCompMapGpx() {
+  if (compMapGpxTrack) {
+    ++compMapGpxRequest;
+    setCompMapGpxTrack(null);
+    return;
+  }
+  const tracks = state.gpxTracks;
+  if (tracks.length === 1) {
+    void showCompMapGpxTrack(tracks[0].id);
+  } else if (tracks.length > 1) {
+    el("compMapGpxList").innerHTML = tracks.map((track) =>
+      `<button type="button" class="mapLayerItem" data-gpx-track-id="${track.id}">${esc(track.name)}</button>`
+    ).join("");
+    el("compMapGpxBackdrop").style.display = "flex";
+  }
+}
+
+function parseCompMapGpxSegments(text) {
+  const document = new DOMParser().parseFromString(text, "application/xml");
+  if (document.documentElement.localName !== "gpx" || document.getElementsByTagName("parsererror").length) {
+    return [];
+  }
+  return Array.from(document.getElementsByTagNameNS("*", "trkseg"), (segment) =>
+    Array.from(segment.getElementsByTagNameNS("*", "trkpt"), (point) => {
+      const lat = point.getAttribute("lat");
+      const lon = point.getAttribute("lon");
+      return [lat?.trim() ? Number(lat) : NaN, lon?.trim() ? Number(lon) : NaN];
+    })
+  ).filter((segment) => segment.length >= 2 && segment.every(([lat, lon]) =>
+    Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180
+  ));
+}
+
+async function showCompMapGpxTrack(id) {
+  const track = state.gpxTracks.find((item) => item.id === id);
+  if (!track) return;
+  closeCompMapGpxPicker();
+  const request = ++compMapGpxRequest;
+
+  const competitionId = state.selectedCompetitionId;
+  const isCurrent = () => request === compMapGpxRequest && state.selectedCompetitionId === competitionId
+    && state.gpxTracks.some((item) => item.id === id);
+  showCompetitorBusy("");
+  try {
+    const response = await apiRequest(resolveAppApiUrl(track.path), { method: "GET" }, { responseBlob: true });
+    if (!isCurrent()) return;
+    if (!response.ok) {
+      if (!response.sessionEnded) setMapNotice(response.userMessage || tr("competitor.map.gpx_load_failed_msg"), false);
+      return;
+    }
+    const segments = parseCompMapGpxSegments(await response.data.text());
+    if (!isCurrent()) return;
+    if (!segments.length) throw new Error("Invalid GPX track geometry");
+    setCompMapGpxTrack({ id, segments });
+    setMapNotice("", true);
+  } catch {
+    if (isCurrent()) setMapNotice(tr("competitor.map.gpx_load_failed_msg"), false);
+  } finally {
+    hideCompetitorBusy();
+  }
+}
+
 function createCompMap(targetCrs) {
   let previousView = null;
   if (compMap) {
@@ -162,6 +256,7 @@ function createCompMap(targetCrs) {
     compMap = null;
     compMapLayer = null;
     compMapRouteLayer = null;
+    compMapGpxLayer = null;
     if (compMapAttributionResizeObserver) {
       try { compMapAttributionResizeObserver.disconnect(); } catch {}
       compMapAttributionResizeObserver = null;
@@ -204,6 +299,10 @@ function createCompMap(targetCrs) {
       maxWidth: 120
     }).addTo(compMap);
   }
+  const gpxPane = compMap.createPane("competitorGpxPane", compMap.getPane("rotatePane"));
+  gpxPane.style.zIndex = "390";
+  gpxPane.style.pointerEvents = "none";
+  compMapGpxLayer = L.layerGroup().addTo(compMap);
   compMapRouteLayer = L.layerGroup().addTo(compMap);
   compMapLayer = L.layerGroup().addTo(compMap);
   compMap.on("moveend zoomend", () => {
@@ -308,6 +407,7 @@ function applyBaseLayer(code) {
     }
     setTimeout(() => { mapProgrammaticMove = false; }, 250);
   }
+  if (previousView) renderCompMapGpxTrack();
   renderCompMapLayerList();
   return true;
 }
@@ -1654,6 +1754,8 @@ async function openCompMapModal() {
 }
 
 function closeCompMapModal() {
+  compMapGpxRequest += 1;
+  closeCompMapGpxPicker();
   saveCompMapView();
   setHeadingMode(false);
   mapHeadingPermissionAsked = false;

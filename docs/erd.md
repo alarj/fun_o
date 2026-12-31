@@ -443,6 +443,7 @@ erDiagram
 
 - `competition_gpx_tracks` seob ühe võistlusega mitu GPX-faili.
 - `display_name` on aktiivsete kirjete seas ühe võistluse piires tõstutundetu unikaalne nimi.
+- `download_filename` sisaldab allalaadimisel kasutatavat failinime koos `.gpx` laiendiga.
 - `storage_rel_path` on ainult `GPX_STORAGE_DIR` suhteline tee; absoluutset serveriteed andmebaasis ei hoita.
 - `checkpoint_order_json` hoiab koostamisel kasutatud checkpoint ID-de järjekorda, mitte GPX geomeetriat.
 - `route_length_m` on tegeliku GPX track'i pikkus, mitte `competition_routes` linnulennuline pikkus.
