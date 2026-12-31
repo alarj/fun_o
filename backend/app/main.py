@@ -2086,29 +2086,41 @@ def _load_gpx_download(meta: dict[str, Any]) -> bytes | Path:
         if key in gpx_file_cache:
             gpx_file_cache.move_to_end(key)
             return gpx_file_cache[key][1]
+    path = _gpx_storage_path(storage_rel_path)
+    try:
+        with path.open("rb") as handle:
+            content = handle.read(GPX_CACHE_MAX_BYTES + 1)
+            digest = hashlib.sha256(content)
+            if len(content) > GPX_CACHE_MAX_BYTES:
+                hashlib.file_digest(handle, lambda: digest)
+            actual_hash = digest.hexdigest()
+    except (FileNotFoundError, IsADirectoryError):
+        _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_FILE_NOT_FOUND", "api.error.gpx_file_not_found")
 
-        path = _gpx_storage_path(storage_rel_path)
-        try:
-            with path.open("rb") as handle:
-                content = handle.read(GPX_CACHE_MAX_BYTES + 1)
-                digest = hashlib.sha256(content)
-                if len(content) > GPX_CACHE_MAX_BYTES:
-                    hashlib.file_digest(handle, lambda: digest)
-                actual_hash = digest.hexdigest()
-        except (FileNotFoundError, IsADirectoryError):
-            _raise_api_error(status.HTTP_404_NOT_FOUND, "GPX_FILE_NOT_FOUND", "api.error.gpx_file_not_found")
-
-        if not hmac.compare_digest(actual_hash, expected_hash):
-            _raise_api_error(status.HTTP_409_CONFLICT, "GPX_FILE_HASH_MISMATCH", "api.error.gpx_file_hash_mismatch")
-        if len(content) > GPX_CACHE_MAX_BYTES:
-            return path
-        if content:
-            while gpx_file_cache_bytes + len(content) > GPX_CACHE_MAX_BYTES:
-                _, (_, oldest_content) = gpx_file_cache.popitem(last=False)
-                gpx_file_cache_bytes -= len(oldest_content)
-            gpx_file_cache[key] = (monotonic() + GPX_CACHE_TTL_SECONDS, content)
-            gpx_file_cache_bytes += len(content)
+    if not hmac.compare_digest(actual_hash, expected_hash):
+        _raise_api_error(status.HTTP_409_CONFLICT, "GPX_FILE_HASH_MISMATCH", "api.error.gpx_file_hash_mismatch")
+    if len(content) > GPX_CACHE_MAX_BYTES:
+        return path
+    if not content:
         return content
+
+    with gpx_file_cache_lock:
+        now = monotonic()
+        cached = gpx_file_cache.get(key)
+        if cached is not None:
+            expires_at, cached_content = cached
+            if expires_at > now:
+                gpx_file_cache.move_to_end(key)
+                return cached_content
+            del gpx_file_cache[key]
+            gpx_file_cache_bytes -= len(cached_content)
+
+        while gpx_file_cache_bytes + len(content) > GPX_CACHE_MAX_BYTES:
+            _, (_, oldest_content) = gpx_file_cache.popitem(last=False)
+            gpx_file_cache_bytes -= len(oldest_content)
+        gpx_file_cache[key] = (now + GPX_CACHE_TTL_SECONDS, content)
+        gpx_file_cache_bytes += len(content)
+    return content
 
 
 def _stored_gpx_response(meta: dict[str, Any]) -> Response:

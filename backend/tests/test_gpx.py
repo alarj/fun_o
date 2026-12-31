@@ -2,7 +2,9 @@ from collections import OrderedDict
 import hashlib
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -78,6 +80,31 @@ class GpxDownloadCacheTest(unittest.TestCase):
         self.assertEqual(response.headers["content-disposition"], "attachment; filename*=utf-8''P%C3%A4rdi%20rada.gpx")
         with patch("app.main._gpx_storage_path", side_effect=AssertionError("cache hit touched storage")):
             self.assertEqual(_stored_gpx_response(meta).body, b"<gpx/>")
+
+    def test_cache_hit_can_finish_while_another_file_is_loading(self) -> None:
+        cached = self.store(1, "cached.gpx", b"cached")
+        slow = self.store(2, "slow.gpx", b"slow")
+        _stored_gpx_response(cached)
+        read_started = Event()
+        release_read = Event()
+        open_file = Path.open
+
+        def open_with_delay(path: Path, *args, **kwargs):
+            if path.name == "slow.gpx":
+                read_started.set()
+                if not release_read.wait(timeout=5):
+                    raise AssertionError("slow GPX read was not released")
+            return open_file(path, *args, **kwargs)
+
+        with patch.object(Path, "open", open_with_delay), ThreadPoolExecutor(max_workers=2) as pool:
+            slow_response = pool.submit(_stored_gpx_response, slow)
+            try:
+                self.assertTrue(read_started.wait(timeout=2))
+                cached_response = pool.submit(_stored_gpx_response, cached)
+                self.assertEqual(cached_response.result(timeout=2).body, b"cached")
+            finally:
+                release_read.set()
+            self.assertEqual(slow_response.result(timeout=2).body, b"slow")
 
     def test_hit_does_not_extend_expiry(self) -> None:
         meta = self.store(1, "opaque.gpx", b"<gpx/>")
